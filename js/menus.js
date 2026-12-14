@@ -25,7 +25,7 @@ const Menus = (() => {
   }
 
   function logo() {
-    return `<div class="logo"><span class="l1">BUILD</span><span class="l2">FALL</span><div class="tag">Battle Royale · Build Fights · Online</div></div>`;
+    return `<div class="logo"><span class="l1">BATTLE</span><span class="l2">ISLAND</span><div class="tag">Battle Royale · Build Fights · Online</div></div>`;
   }
 
   function main() {
@@ -38,7 +38,7 @@ const Menus = (() => {
           ${btn('m-locker', 'Locker')}${btn('m-settings', 'Settings')}${btn('m-stats', 'Career')}${btn('m-help', 'How to Play')}
         </div>
       </div>
-      ${matchMedia('(pointer: coarse)').matches ? '<p class="warn">Buildfall is played with a keyboard and mouse.</p>' : ''}
+      ${matchMedia('(pointer: coarse)').matches ? '<p class="warn">Battle Island is played with a keyboard and mouse.</p>' : ''}
       <div class="foot">v${VERSION} · <span class="dim">Playing as</span> <b>${U.esc(SETTINGS.name)}</b></div>`, 'main');
     on('m-br', () => show('br'));
     on('m-duel', () => show('duel'));
