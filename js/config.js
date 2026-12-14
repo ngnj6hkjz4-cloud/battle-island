@@ -196,4 +196,3 @@ function itemRarity(it) {
   if (isItem(it)) return ITEMS[it.c].r;
   return 0;
 }
-```[cite: 16]
