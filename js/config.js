@@ -125,9 +125,9 @@ const ACTIONS = [
   { id: 'nextSlot', label: 'Next Slot', def: 'WheelDown', ctx: 'combat', group: 'Combat' },
   { id: 'prevSlot', label: 'Previous Slot', def: 'WheelUp', ctx: 'combat', group: 'Combat' },
   { id: 'drop', label: 'Drop Item', def: 'KeyT', ctx: 'combat', group: 'Combat' },
-  { id: 'buildMode', label: 'Toggle Build Mode', def: 'KeyB', ctx: 'move', group: 'Building' },
-  { id: 'wall', label: 'Build Wall', def: 'KeyQ', ctx: 'move', group: 'Building' },
-  { id: 'floor', label: 'Build Floor', def: 'KeyZ', ctx: 'move', group: 'Building' },
+  { id: 'buildMode', label: 'Toggle Build Mode', def: 'KeyQ', ctx: 'move', group: 'Building' },
+  { id: 'wall', label: 'Build Wall', def: 'KeyZ', ctx: 'move', group: 'Building' },
+  { id: 'floor', label: 'Build Floor', def: 'KeyX', ctx: 'move', group: 'Building' },
   { id: 'ramp', label: 'Build Stairs', def: 'KeyC', ctx: 'move', group: 'Building' },
   { id: 'cone', label: 'Build Roof', def: 'KeyV', ctx: 'move', group: 'Building' },
   { id: 'place', label: 'Place Build', def: 'Mouse0', ctx: 'build', group: 'Building' },
@@ -196,3 +196,4 @@ function itemRarity(it) {
   if (isItem(it)) return ITEMS[it.c].r;
   return 0;
 }
+```[cite: 16]
