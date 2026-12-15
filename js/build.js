@@ -337,7 +337,7 @@ const Build = (() => {
     const feet = sup ? sup.y : pl.y;
     let H = feet - HT;
     const sp = sup && sup.piece;
-    if (sp && sp.type === 'ramp' && type !== 'cone') {
+    if (sp && sp.type === 'ramp') {
       if (sp.dir === d) H = (sp.gy + 1) * S;
       else if (sp.dir === ((d + 2) & 3)) H = sp.gy * S;
     }
@@ -356,13 +356,13 @@ const Build = (() => {
     if (type === 'ramp') {
       const dir = (d + rot) & 3;
       if (pitch > 0.8) return { type, gx: cx + DX[d], gy: L + 1, gz: cz + DZ[d], dir };
-      if (pitch < -0.95) return { type, gx: cx, gy: Math.floor((feet - HT + 0.6) / S) - (sp && sp.type === 'ramp' ? 0 : 0), gz: cz, dir };
+      if (pitch < -0.95) return { type, gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz, dir };
       return { type, gx: cx + DX[d], gy: L, gz: cz + DZ[d], dir };
     }
-    // cone
-    const L2 = Math.floor((feet - HT + 0.6) / S);
-    if (pitch < -0.6) return { type: 'cone', gx: cx + DX[d], gy: L2, gz: cz + DZ[d] };
-    return { type: 'cone', gx: cx, gy: L2 + 1, gz: cz };
+    // cone: connects to ceiling/walls when looking up, floor at feet when looking down, or cell ahead otherwise
+    if (pitch > 0.55) return { type: 'cone', gx: cx, gy: L + 1, gz: cz };
+    if (pitch < -0.75) return { type: 'cone', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz };
+    return { type: 'cone', gx: cx + DX[d], gy: L, gz: cz + DZ[d] };
   }
 
   // ---------- editing ----------
