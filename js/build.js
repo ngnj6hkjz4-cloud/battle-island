@@ -12,9 +12,9 @@ const Build = (() => {
   const HT = WALL_T / 2;
   const DX = [0, 1, 0, -1], DZ = [1, 0, -1, 0];
   const FULL = { wall: 511, floor: 15, cone: 15, ramp: 0 };
-  const MAX_REACH_XZ = S * 1.85;
-  const MAX_REACH_UP = S * 1.95;
-  const MAX_REACH_DOWN = S * 1.65;
+  const MAX_REACH_XZ = S * 2.05;
+  const MAX_REACH_UP = S * 2.05;
+  const MAX_REACH_DOWN = S * 1.85;
   let activeStructs = null;
 
   function keyOf(p) {
@@ -426,20 +426,78 @@ const Build = (() => {
     return { type: 'wall', axis: 'x', gx: cx, gy, gz: cz };
   }
 
-  // Choose wall edge of cell (gx, gz): snaps to an edge if crosshair is within 0.30 of it,
-  // otherwise places on the far edge of that cell along the player's look direction.
-  function wallEdgeFromHit(gx, gz, gy, qx, qz, fallbackDir) {
+  // Clamp a grid cell (gx, gz) into the player's true horizontal reach while preserving aim direction.
+  function clampCellToReach(gx, gz, pl) {
+    const cx = Math.floor(pl.x / S), cz = Math.floor(pl.z / S);
+    let tx = gx, tz = gz;
+    for (let step = 0; step < 6; step++) {
+      const nearX = U.clamp(pl.x, tx * S, (tx + 1) * S);
+      const nearZ = U.clamp(pl.z, tz * S, (tz + 1) * S);
+      if (Math.hypot(nearX - pl.x, nearZ - pl.z) <= MAX_REACH_XZ - 0.08) break;
+      if (tx === cx && tz === cz) break;
+      if (Math.abs(tx - cx) >= Math.abs(tz - cz)) tx += tx > cx ? -1 : 1;
+      else tz += tz > cz ? -1 : 1;
+    }
+    return [tx, tz];
+  }
+
+  // Choose which edge of targeted cell (gx, gz) gets the wall:
+  // - If targeting the player's own cell (gx === cx && gz === cz), snap to the edge near the crosshair
+  //   (or forward edge if aiming in the center) so boxing up works cleanly.
+  // - If targeting an adjacent/forward cell (e.g., looking across a floor placed at the top of a stair),
+  //   NEVER snap to the near seam between the player and that cell (which would block the player's face);
+  //   instead place on the FAR edge of that cell (or its left/right side edges when turning for 90s).
+  function wallEdgeForCell(gx, gz, gy, qx, qz, pl, dir, fallbackDir) {
+    const cx = Math.floor(pl.x / S), cz = Math.floor(pl.z / S);
     const fx = U.clamp(qx / S - gx, 0, 1);
     const fz = U.clamp(qz / S - gz, 0, 1);
-    const dists = [
-      { d: 0, v: 1 - fz }, // +z
-      { d: 1, v: 1 - fx }, // +x
-      { d: 2, v: fz },     // -z
-      { d: 3, v: fx }      // -x
-    ];
-    dists.sort((a, b) => a.v - b.v);
-    if (dists[0].v < 0.30) return wallOnEdge(gx, gz, dists[0].d, gy);
-    return wallOnEdge(gx, gz, fallbackDir, gy);
+
+    if (gx === cx && gz === cz) {
+      const dists = [
+        { d: 0, v: 1 - fz }, // +z
+        { d: 1, v: 1 - fx }, // +x
+        { d: 2, v: fz },     // -z
+        { d: 3, v: fx }      // -x
+      ];
+      dists.sort((a, b) => a.v - b.v);
+      const chosen = dists[0].v < 0.28 ? dists[0].d : fallbackDir;
+      return wallOnEdge(gx, gz, chosen, gy);
+    }
+
+    // Near edges (separating player cell from target cell) are excluded so walls never cut off your stair/floor.
+    const blocked = new Set();
+    if (gz > cz) blocked.add(2);
+    if (gz < cz) blocked.add(0);
+    if (gx > cx) blocked.add(3);
+    if (gx < cx) blocked.add(1);
+
+    // Determine primary far edge along the look direction
+    let farDir = fallbackDir;
+    if (blocked.has(farDir)) {
+      if (Math.abs(dir.x) > Math.abs(dir.z)) farDir = dir.x >= 0 ? 1 : 3;
+      else farDir = dir.z >= 0 ? 0 : 2;
+    }
+
+    // Allow side-edge snapping (for 90s / side walls) when aiming near the lateral edges of the targeted cell
+    const sideCandidates = [
+      { d: 0, v: 1 - fz },
+      { d: 1, v: 1 - fx },
+      { d: 2, v: fz },
+      { d: 3, v: fx }
+    ].filter(e => !blocked.has(e.d) && e.d !== farDir && e.v < 0.22);
+    sideCandidates.sort((a, b) => a.v - b.v);
+
+    let chosen = sideCandidates.length ? sideCandidates[0].d : farDir;
+    let cand = wallOnEdge(gx, gz, chosen, gy);
+
+    // If the far edge of a distant cell exceeds reach, fall back to the reachable edge of that cell
+    if (!inRange(cand, pl)) {
+      for (const dAlt of [0, 1, 2, 3]) {
+        const alt = wallOnEdge(gx, gz, dAlt, gy);
+        if (inRange(alt, pl)) { cand = alt; break; }
+      }
+    }
+    return cand;
   }
 
   function traceLook(st, o, dir, maxT) {
@@ -467,7 +525,7 @@ const Build = (() => {
       const co = { x: cam.position.x, y: cam.position.y, z: cam.position.z };
       const skip = Math.max(0, (o.x - co.x) * cd.x + (o.y - co.y) * cd.y + (o.z - co.z) * cd.z) + 0.25;
       const so = { x: co.x + cd.x * skip, y: co.y + cd.y * skip, z: co.z + cd.z * skip };
-      const reach = S * 2.2;
+      const reach = MAX_REACH_XZ + 0.35;
       const camHit = traceLook(st, so, { x: cd.x, y: cd.y, z: cd.z }, reach);
       const aimPt = camHit
         ? camHit.point
@@ -477,10 +535,6 @@ const Build = (() => {
       if (len > 1e-4) return { o, dir: { x: dx / len, y: dy / len, z: dz / len } };
     }
     return { o, dir: rawDir };
-  }
-
-  function clampReachCell(gx, gz, cx, cz) {
-    return [U.clamp(gx, cx - 1, cx + 1), U.clamp(gz, cz - 1, cz + 1)];
   }
 
   // sup: {y, piece} support under the player's feet (or null)
@@ -499,7 +553,7 @@ const Build = (() => {
     const rampDir = (d + rot) & 3;
     const { o, dir } = getAimRay(pl, yaw, pitch, st, eye);
 
-    const reach = S * 1.75;
+    const reach = MAX_REACH_XZ;
     const hit = traceLook(st, o, dir, reach);
 
     // 1. Crosshair is aiming directly at an existing Wall
@@ -539,13 +593,13 @@ const Build = (() => {
       }
 
       if (type === 'floor' || type === 'cone') {
-        const [gx, gz] = clampReachCell(fgx, fgz, cx, cz);
+        const [gx, gz] = clampCellToReach(fgx, fgz, pl);
         const gy = v >= 0.45 ? W.gy + 1 : W.gy;
         return { type, gx, gy, gz };
       }
 
       // Ramp bracing against wall
-      const [gx, gz] = clampReachCell(fgx, fgz, cx, cz);
+      const [gx, gz] = clampCellToReach(fgx, fgz, pl);
       const gy = (v > 0.75 && pitch > 0.38) ? W.gy + 1 : W.gy;
       return { type: 'ramp', gx, gy, gz, dir: rampDir };
     }
@@ -554,20 +608,19 @@ const Build = (() => {
     if (hit && (!hit.piece || hit.piece.type !== 'wall')) {
       const P = hit.point;
       const Qx = P.x + hit.n.x * 0.04;
-      const Qy = P.y + hit.n.y * 0.04;
       const Qz = P.z + hit.n.z * 0.04;
-      const [gx, gz] = clampReachCell(Math.floor(Qx / S), Math.floor(Qz / S), cx, cz);
+      const [gx, gz] = clampCellToReach(Math.floor(Qx / S), Math.floor(Qz / S), pl);
       const hp = hit.piece;
 
       if (hp && hp.type === 'ramp') {
         const [a, b, c] = rampCoef(hp);
         const prog = U.clamp((a * P.x + b * P.z + c) / S, 0, 1);
-        const [nx, nz] = clampReachCell(hp.gx + DX[hp.dir], hp.gz + DZ[hp.dir], cx, cz);
+        const [nx, nz] = clampCellToReach(hp.gx + DX[hp.dir], hp.gz + DZ[hp.dir], pl);
 
         if (type === 'wall') {
           const gy = pitch > 0.58 ? hp.gy + 1 : hp.gy;
           if (prog > 0.52) return wallOnEdge(hp.gx, hp.gz, hp.dir, gy);
-          return wallEdgeFromHit(hp.gx, hp.gz, gy, Qx, Qz, d);
+          return wallEdgeForCell(hp.gx, hp.gz, gy, Qx, Qz, pl, dir, d);
         }
         if (type === 'floor') {
           if (prog > 0.52) return { type: 'floor', gx: nx, gy: hp.gy + 1, gz: nz };
@@ -584,14 +637,14 @@ const Build = (() => {
         return { type: 'ramp', gx: hp.gx, gy: hp.gy, gz: hp.gz, dir: rampDir };
       }
 
-      // Existing floor or cone: if aiming near outer 18% rim, bridge to adjacent cell; otherwise target hit cell
+      // Existing floor or cone
       if (hp && (hp.type === 'floor' || hp.type === 'cone')) {
         const fx = U.clamp(P.x / S - hp.gx, 0, 1);
         const fz = U.clamp(P.z / S - hp.gz, 0, 1);
         const gy = (hp.type === 'floor' && P.y < hp.gy * S - 0.01) ? hp.gy - 1 : hp.gy;
 
         if (type === 'wall') {
-          return wallEdgeFromHit(hp.gx, hp.gz, gy, Qx, Qz, d);
+          return wallEdgeForCell(hp.gx, hp.gz, gy, Qx, Qz, pl, dir, d);
         }
         if (type === 'floor' || (type === 'cone' && hp.type === 'cone')) {
           let bx = hp.gx, bz = hp.gz;
@@ -599,7 +652,7 @@ const Build = (() => {
           else if (fx < 0.18 && dir.x < -0.2) bx -= 1;
           else if (fz > 0.82 && dir.z > 0.2) bz += 1;
           else if (fz < 0.18 && dir.z < -0.2) bz -= 1;
-          const [tx, tz] = clampReachCell(bx, bz, cx, cz);
+          const [tx, tz] = clampCellToReach(bx, bz, pl);
           return { type, gx: tx, gy, gz: tz };
         }
         // Placing cone on floor, or ramp on floor/cone -> same cell
@@ -608,33 +661,33 @@ const Build = (() => {
 
       // Terrain hit
       const gy = Math.round(P.y / S);
-      if (type === 'wall') return wallEdgeFromHit(gx, gz, gy, Qx, Qz, d);
+      if (type === 'wall') return wallEdgeForCell(gx, gz, gy, Qx, Qz, pl, dir, d);
       return { type, gx, gy, gz, ...(type === 'ramp' ? { dir: rampDir } : {}) };
     }
 
-    // 3. Open-air projection (looking into sky or extending off ledges)
-    const airDist = S * 1.1;
+    // 3. Open-air projection (project along crosshair ray into the grid cell you are looking at in range)
+    const airDist = S * 1.35;
     const ax = o.x + dir.x * airDist;
     const ay = o.y + dir.y * airDist;
     const az = o.z + dir.z * airDist;
-    const [agx, agz] = clampReachCell(Math.floor(ax / S), Math.floor(az / S), cx, cz);
+    const [agx, agz] = clampCellToReach(Math.floor(ax / S), Math.floor(az / S), pl);
 
     if (type === 'wall') {
       let gy = L;
       if (pitch > 0.55) gy = L + 1;
       else if (pitch < -0.82) gy = L - 1;
-      return wallOnEdge(cx, cz, d, gy);
+      return wallEdgeForCell(agx, agz, gy, ax, az, pl, dir, d);
     }
     if (type === 'floor' || type === 'cone') {
       if (pitch > 0.52) return { type, gx: cx, gy: L + 1, gz: cz };
       if (pitch < -0.78) return { type, gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz };
       const gy = pitch > 0.22 ? L + 1 : L;
-      const [gx, gz] = (agx === cx && agz === cz) ? clampReachCell(cx + DX[d], cz + DZ[d], cx, cz) : [agx, agz];
+      const [gx, gz] = (agx === cx && agz === cz) ? clampCellToReach(cx + DX[d], cz + DZ[d], pl) : [agx, agz];
       return { type, gx, gy, gz };
     }
     if (pitch > 0.66) return { type: 'ramp', gx: cx + DX[d], gy: L + 1, gz: cz + DZ[d], dir: rampDir };
     if (pitch < -0.80) return { type: 'ramp', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz, dir: rampDir };
-    const [rgx, rgz] = (agx === cx && agz === cz) ? clampReachCell(cx + DX[d], cz + DZ[d], cx, cz) : [agx, agz];
+    const [rgx, rgz] = (agx === cx && agz === cz) ? clampCellToReach(cx + DX[d], cz + DZ[d], pl) : [agx, agz];
     const rgy = Math.max(L, Math.floor((ay + 0.25 * S) / S));
     return { type: 'ramp', gx: rgx, gy: rgy, gz: rgz, dir: rampDir };
   }
