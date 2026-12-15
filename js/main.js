@@ -768,7 +768,7 @@ const Main = (() => {
       if (m !== undefined) ctl.mat = m;
     }
     const t = currentTarget();
-    const reason = G.structs.check({ ...t, mat: ctl.mat });
+    const reason = G.structs.check({ ...t, mat: ctl.mat }, me);
     const ok = !reason && me.inv.mats[ctl.mat] >= BUILD_COST;
     const occupied = reason === 'Occupied';
     Render.ghost(occupied ? null : t, ok);
@@ -776,10 +776,12 @@ const Main = (() => {
     const hold = SETTINGS.turboBuild && Input.held('place');
     if ((press || hold) && ok && ctl.buildCd <= 0) {
       const key = Build.keyOf(t);
-      if (press || key !== ctl.lastPlacedKey || true) placeBuild(t);
+      placeBuild(t);
       ctl.lastPlacedKey = key;
       ctl.buildCd = 0.05;
-    } else if (press && !ok && !occupied && me.inv.mats[ctl.mat] < BUILD_COST) Hud.toast('Not enough ' + MATS[ctl.mat].name, 'warn');
+    } else if (press && !ok && !occupied) {
+      Hud.toast(reason || ('Not enough ' + MATS[ctl.mat].name), 'warn');
+    }
   }
   function placeBuild(t) {
     const m = ctl.mat;
@@ -807,7 +809,7 @@ const Main = (() => {
     if (!p.world && p.owner !== me.id) { Hud.toast("You can only edit your own builds", 'warn'); return; }
     const sel = new Set();
     if (p.type !== 'ramp' && !SETTINGS.resetOnEditStart) for (let i = 0; i < 9; i++) if (p.mask & (1 << i)) sel.add(i);
-    ctl.edit = { k: p.k, p, sel, orig: p.mask, dragMode: null, dragStart: -1, dragEnd: -1, dir: p.dir, prevMode: ctl.mode, hover: -1 };
+    ctl.edit = { k: p.k, p, sel, orig: p.mask, dragMode: null, dragStart: -1, dragEnd: -1, lastTile: -1, dir: p.dir, prevMode: ctl.mode, hover: -1 };
     ctl.mode = 'edit';
     ctl.reloadT = 0; ctl.useT = 0;
     Sfx.play('editSel');
@@ -860,16 +862,26 @@ const Main = (() => {
     const tile = Build.editTileAt(p, o, d);
     e.hover = tile;
     if (Input.hit('editSelect') && tile >= 0) {
+      e.lastTile = tile;
       if (p.type === 'ramp') { e.dragStart = tile; e.dragEnd = tile; }
       else { e.dragMode = !e.sel.has(tile); toggleTile(e, tile, e.dragMode); }
     }
     if (Input.held('editSelect') && tile >= 0) {
       if (p.type === 'ramp') {
-        if (e.dragStart >= 0 && tile !== e.dragEnd) { e.dragEnd = tile; const nd = Build.rampDirFromDrag(e.dragStart, tile); if (nd >= 0) { e.dir = nd; Sfx.play('editSel'); } }
-      } else if (e.dragMode !== null) toggleTile(e, tile, e.dragMode);
+        if (e.dragStart >= 0 && tile !== e.dragEnd) {
+          e.dragEnd = tile;
+          const nd = Build.rampDirFromDrag(e.dragStart, tile);
+          if (nd >= 0) { e.dir = nd; Sfx.play('editSel'); }
+        }
+      } else if (e.dragMode !== null) {
+        const path = e.lastTile >= 0 ? Build.editLineTiles(p, e.lastTile, tile) : [tile];
+        for (const idx of path) toggleTile(e, idx, e.dragMode);
+      }
+      e.lastTile = tile;
     }
     if (Input.up('editSelect')) {
       e.dragMode = null;
+      e.lastTile = -1;
       if (SETTINGS.editOnRelease) { confirmEdit(); return; }
     }
     const sel = p.type === 'ramp' ? new Set() : e.sel;
@@ -1094,7 +1106,7 @@ const Main = (() => {
       look(yaw, pitch) { ctl.yaw = yaw; ctl.pitch = pitch; },
       give(w, r = 4) { const i = me.inv.s.indexOf(null); me.inv.s[i >= 0 ? i : 0] = { w, r, mag: WEAPONS[w].mag }; for (const a in me.inv.ammo) me.inv.ammo[a] = 500; me.inv.mats = [999, 999, 999]; },
       mats() { me.inv.mats = [999, 999, 999]; },
-      build(piece, yaw = ctl.yaw, pitch = ctl.pitch) { ctl.piece = piece; ctl.yaw = yaw; ctl.pitch = pitch; const t = currentTarget(); const r = G.structs.check({ ...t, mat: ctl.mat }); if (!r) placeBuild(t); return { t, r }; },
+      build(piece, yaw = ctl.yaw, pitch = ctl.pitch) { ctl.piece = piece; ctl.yaw = yaw; ctl.pitch = pitch; const t = currentTarget(); const r = G.structs.check({ ...t, mat: ctl.mat }, me); if (!r) placeBuild(t); return { t, r }; },
       target(piece, yaw = ctl.yaw, pitch = ctl.pitch) { ctl.piece = piece; ctl.yaw = yaw; ctl.pitch = pitch; return currentTarget(); },
       step(n = 1, inp = {}) { for (let i = 0; i < n; i++) { prev = { x: me.x, y: me.y, z: me.z }; Phys.step(G, me, { yaw: ctl.yaw, ...inp }, STEP); if (host) { sendState(); host.tick(STEP); host.drain(); } } return [U.r2(me.x), U.r2(me.y), U.r2(me.z), me.onGround]; },
       edit(k, mask, dir) { const p = G.structs.get(k); if (p) applyEdit(p, mask, dir); return p && p.mask; },
