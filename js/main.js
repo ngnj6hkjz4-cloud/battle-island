@@ -800,14 +800,27 @@ const Main = (() => {
     const { o, dir } = editAimRay();
     let p = null;
 
-    // 1. Direct crosshair raycast from player's eye
+    // 1. Direct crosshair raycast against solid tiles
     const h = G.structs.raycast(o, dir, 7.2);
     if (h) {
       const hp = { x: o.x + dir.x * h.t, y: o.y + dir.y * h.t, z: o.z + dir.z * h.t };
       if (Math.hypot(hp.x - me.x, hp.y - me.y - 1.1, hp.z - me.z) <= 6.8) p = h.piece;
     }
 
-    // 2. Fortnite Blueprint Edit: if in build mode, allow editing an existing piece matching the held blueprint slot
+    // 2. Fallback bounding-box raycast so you can re-edit/reset your own builds through an open window or arch
+    if (!p) {
+      let bestT = 6.8;
+      G.structs.forRect(me.x - 7, me.z - 7, me.x + 7, me.z + 7, q => {
+        if (!q.world && q.owner !== me.id) return;
+        const bh = Build.rayBox(o, dir, q.box, bestT);
+        if (bh && bh.t < bestT && Build.inRange(q, me)) {
+          bestT = bh.t;
+          p = q;
+        }
+      });
+    }
+
+    // 3. Fortnite Blueprint Edit: in build mode, allow editing an existing piece in the held blueprint slot
     if ((!p || (ctl.mode === 'build' && p.type !== ctl.piece)) && ctl.mode === 'build') {
       const bt = currentTarget();
       const bp = G.structs.get(Build.keyOf(bt));
@@ -873,296 +886,4 @@ const Main = (() => {
     const e = ctl.edit;
     const p = e && G.structs.get(e.k);
     if (!p) { cancelEdit(); return; }
-    const b = p.box;
-    if (Math.hypot((b[0] + b[3]) / 2 - me.x, (b[1] + b[4]) / 2 - me.y - 1.1, (b[2] + b[5]) / 2 - me.z) > 8.5) { cancelEdit(); return; }
-    if (Input.hit('resetEdit')) { resetEdit(); return; }
-    const { o, dir } = editAimRay();
-    const dragging = Input.held('editSelect') && (e.dragMode !== null || e.dragStart >= 0);
-    const tile = Build.editTileAt(p, o, dir, dragging);
-    e.hover = tile;
-    if (Input.hit('editSelect') && tile >= 0) {
-      e.lastTile = tile;
-      if (p.type === 'ramp') { e.dragStart = tile; e.dragEnd = tile; }
-      else { e.dragMode = !e.sel.has(tile); toggleTile(e, tile, e.dragMode); }
-    }
-    if (Input.held('editSelect') && tile >= 0) {
-      if (p.type === 'ramp') {
-        if (e.dragStart >= 0 && tile !== e.dragEnd) {
-          e.dragEnd = tile;
-          const nd = Build.rampDirFromDrag(e.dragStart, tile);
-          if (nd >= 0 && nd !== e.dir) { e.dir = nd; Sfx.play('editSel'); }
-        }
-      } else if (e.dragMode !== null) {
-        const path = e.lastTile >= 0 ? Build.editLineTiles(p, e.lastTile, tile) : [tile];
-        for (const idx of path) toggleTile(e, idx, e.dragMode);
-      }
-      e.lastTile = tile;
-    }
-    if (Input.up('editSelect')) {
-      e.dragMode = null;
-      e.dragStart = -1;
-      e.lastTile = -1;
-      if (SETTINGS.editOnRelease) { confirmEdit(); return; }
-    }
-    const sel = p.type === 'ramp' ? new Set() : e.sel;
-    Render.edit(p, sel, tile, p.type === 'ramp' ? e.dir : undefined);
-  }
-  function toggleTile(e, tile, on) {
-    const had = e.sel.has(tile);
-    if (on && !had) { e.sel.add(tile); Sfx.play('editSel'); }
-    else if (!on && had) { e.sel.delete(tile); Sfx.play('editSel'); }
-  }
-
-  // ---------- camera ----------
-  function camera(dt, alpha) {
-    const cam = Render.camera;
-    const vfov = h => 2 * Math.atan(Math.tan(h * Math.PI / 360) / (16 / 9)) * 180 / Math.PI;
-    let fovH = SETTINGS.fov;
-    const it = me && heldItem();
-    let target, dist = 3.1, right = 0.95, up = 0.38, fp = false;
-    const view = { localId: me ? me.id : -1, hideLocal: false, inStorm: false };
-    let subject = me;
-    if (me && !me.alive && ctl.spectating && ctl.specTarget) subject = ctl.specTarget;
-    if (!subject) return view;
-    if (subject === me) {
-      me.rx = U.lerp(prev.x, me.x, alpha); me.ry = U.lerp(prev.y, me.y, alpha); me.rz = U.lerp(prev.z, me.z, alpha);
-      me.ryaw = ctl.yaw; me.rpitch = ctl.pitch;
-    }
-    if (subject.state === 'bus') {
-      const bp = G.busPos(Math.max(0, G.time - 3));
-      target = new THREE.Vector3(bp.x, bp.y, bp.z);
-      dist = 62; right = 0; up = 14;
-    } else {
-      if (camY === null || Math.abs(camY - subject.ry) > 3) camY = subject.ry;
-      camY += (subject.ry - camY) * Math.min(1, dt * 20);
-      target = new THREE.Vector3(subject.rx, camY + 1.55, subject.rz);
-      if (subject.state === 'sky') { dist = 6.5 + (subject.dive || 0) * 1.5; right = 0; up = 1; fovH = SETTINGS.fov + (subject.dive || 0) * 12; }
-      else if (subject.state === 'glide') { dist = 6; right = 0; up = 1.4; }
-      else if (ctl.mode === 'build') { dist = 3.7; }
-      if (subject === me && ctl.ads && isWeapon(it)) {
-        const st = WEAPONS[it.w];
-        fovH = SETTINGS.fov / st.zoom;
-        if (st.scope) fp = true; else { dist = 1.7; right = 0.62; up = 0.25; }
-      }
-    }
-    ctl.fovZoom = fovH;
-    const yaw = ctl.yaw, pitch = ctl.pitch;
-    cam.rotation.set(pitch, yaw, 0, 'YXZ');
-    const fwd = new THREE.Vector3(0, 0, -1).applyEuler(cam.rotation);
-    const rgt = new THREE.Vector3(1, 0, 0).applyEuler(cam.rotation);
-    if (fp) {
-      cam.position.set(subject.rx, subject.ry + PH.EYE, subject.rz);
-      view.hideLocal = true;
-    } else {
-      const piv = target.clone().addScaledVector(rgt, right * 0.6);
-      piv.y += up * 0.5;
-      const wantPos = target.clone().addScaledVector(rgt, right).add(new THREE.Vector3(0, up, 0)).addScaledVector(fwd, -dist);
-      const dir = wantPos.clone().sub(piv);
-      const len = dir.length();
-      dir.normalize();
-      let L = len;
-      if (G && subject.state !== 'bus') {
-        const h = Phys.ray(G, { x: piv.x, y: piv.y, z: piv.z }, { x: dir.x, y: dir.y, z: dir.z }, len + 0.3);
-        if (h) L = Math.max(0.35, h.t - 0.3);
-      }
-      cam.position.copy(piv).addScaledVector(dir, L);
-      if (L < 0.8 && subject === me) view.hideLocal = true;
-    }
-    if (shake > 0) {
-      cam.position.x += (Math.random() - 0.5) * shake * 0.25;
-      cam.position.y += (Math.random() - 0.5) * shake * 0.25;
-      shake = Math.max(0, shake - dt * 2.5);
-    }
-    const targetFov = vfov(fovH);
-    cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 14);
-    if (window.T && T.camOv) { const o = T.camOv; cam.position.set(o.p[0], o.p[1], o.p[2]); cam.lookAt(o.l[0], o.l[1], o.l[2]); cam.fov = o.fov || 40; view.hideLocal = !!o.hide; }
-    cam.updateProjectionMatrix();
-    view.focus = target;
-    const s = G.storm;
-    if (s && s.st !== 'pre') view.inStorm = Math.hypot(cam.position.x - s.cx, cam.position.z - s.cz) > s.r;
-    Sfx.setListener(cam.position.x, cam.position.y, cam.position.z, yaw);
-    Sfx.loops(view.inStorm ? 1 : U.clamp(1 - (Math.hypot(cam.position.x - (s ? s.cx : 0), cam.position.z - (s ? s.cz : 0)) - (s ? s.r : 1e4)) / -40, 0, 0.4), subject.state === 'sky' ? 1 : subject.state === 'glide' ? 0.5 : 0);
-    return view;
-  }
-
-  function smoothOthers(dt) {
-    const k = Math.min(1, dt * (host ? 22 : 12));
-    for (const p of G.players.values()) {
-      if (p === me) continue;
-      if (p.rx === undefined || Math.hypot(p.x - p.rx, p.z - p.rz) > 25) { p.rx = p.x; p.ry = p.y; p.rz = p.z; p.ryaw = p.yaw; }
-      const ox = p.rx, oz = p.rz;
-      p.rx += (p.x - p.rx) * k; p.ry += (p.y - p.ry) * k; p.rz += (p.z - p.rz) * k;
-      p.ryaw = U.lerpAngle(p.ryaw, p.yaw, k);
-      p.rpitch = U.lerp(p.rpitch || 0, p.pitch || 0, k);
-      p.rvx = (p.rx - ox) / Math.max(dt, 1e-4); p.rvz = (p.rz - oz) / Math.max(dt, 1e-4);
-      p.onGroundR = !(p.flags & FL.AIR);
-      if (host) p.held = heldCode(p);
-      if (p.flags & FL.HEAL && Math.random() < 0.3) FX.heal({ x: p.rx, y: p.ry, z: p.rz }, false);
-    }
-    if (me) { me.rvx = me.vx; me.rvz = me.vz; me.onGroundR = me.onGround || me.state !== 'ground'; me.held = heldCode(me); me.flags = flags(); }
-  }
-
-  // ---------- main loop ----------
-  function loop(now) {
-    requestAnimationFrame(loop);
-    let dt = (now - last) / 1000;
-    last = now;
-    if (dt > 0.1) dt = 0.1;
-    fpsT += dt; fpsN++;
-    if (fpsT > 0.5) { const el = document.getElementById('fps'); if (el) el.textContent = Math.round(fpsN / fpsT) + ' FPS'; fpsT = 0; fpsN = 0; }
-    try {
-      if (state === 'game' && G) gameFrame(dt);
-      else menuFrame(dt);
-    } catch (e) {
-      console.error(e);
-      if (window.T) window.T.errs.push(String(e && e.stack || e));
-    }
-    Input.endFrame();
-  }
-
-  function gameFrame(dt) {
-    const offlinePause = paused && !online;
-    if (!offlinePause && !paused && Input.locked()) controller(dt);
-    else if (!paused) { Input.mouse(); if (me.alive) ctl.inp = { yaw: ctl.yaw }; }
-    if (!offlinePause) {
-      acc += dt;
-      let steps = 0;
-      while (acc >= STEP && steps < 6) {
-        prev = { x: me.x, y: me.y, z: me.z };
-        physicsStep(STEP);
-        if (host) {
-          sendState();
-          host.tick(STEP);
-        } else {
-          G.time += STEP;
-          G.update(STEP);
-          for (const pr of G.proj.values()) { pr.vy -= (pr.grav || 0) * STEP; pr.x += pr.vx * STEP; pr.y += pr.vy * STEP; pr.z += pr.vz * STEP; pr.age += STEP; }
-        }
-        acc -= STEP; steps++;
-      }
-      if (acc > STEP * 6) acc = 0;
-      netFrame(dt);
-    }
-    const nowMs = performance.now();
-    for (const [k, t] of pending) if (nowMs - t > 1500) { pending.delete(k); const p = G.structs.get(k); if (p && p.pending) G.apply({ t: 'sRem', k, why: 'rej' }); }
-    smoothOthers(dt);
-    FX.syncProjectiles(G, dt);
-    const view = camera(dt, U.clamp(acc / STEP, 0, 1));
-    if (ctl.weak && me.slot === 0 && ctl.mode === 'combat') FX.weakPoint(ctl.weak);
-    ctl.aimPiece = null;
-    if (me.alive && me.state === 'ground') {
-      const { o, dir } = editAimRay();
-      const h = G.structs.raycast(o, dir, 30);
-      if (h && (ctl.mode !== 'combat' || h.piece.hp < h.piece.max || me.slot === 0)) ctl.aimPiece = h.piece;
-    }
-    FX.stormSpecks(Render.camera.position, G.storm);
-    if (me.alive && me.state === 'sky') FX.wind(Render.camera.position, -me.vy, dt);
-    Render.frame(dt, view);
-    Hud.update(dt, ctl);
-  }
-
-  function netFrame(dt) {
-    if (!online) { if (host) host.drain(); return; }
-    if (host) {
-      netT += dt; snapT += dt;
-      if (netT >= 1 / 30) {
-        netT = 0;
-        const evs = host.drain();
-        for (const [pid] of Net.conns) {
-          const mine = evs.filter(e => e.to === undefined || e.to === pid);
-          if (mine.length) Net.send(pid, { t: 'ev', l: mine });
-          const p = G.players.get(pid);
-          if (p && p.invDirty) { Net.send(pid, { t: 'inv', inv: p.inv, ack: p.ack || 0 }); p.invDirty = false; }
-        }
-        me.invDirty = false;
-      }
-      if (snapT >= 1 / 20) { snapT = 0; Net.broadcast(host.snapshot()); }
-    } else {
-      stT += dt;
-      if (stT >= 1 / 30) { stT = 0; if (me.alive && me.state !== 'bus') sendState(); }
-    }
-  }
-
-  const menuAnim = { state: 'ground', code: 'w:ar:4', flags: 0, pitch: 0, yaw: 0, vx: 0, vz: 0, onGround: true, swing: 1, fire: 0, time: 0, menu: true };
-  function animateMenuAvatar(dt) {
-    menuAnim.time = menuT; menuAnim.yaw = menuAvatar.root.rotation.y; menuAnim.pitch = -0.12 + Math.sin(menuT * 0.5) * 0.05;
-    menuAnim.lookYaw = Math.sin(menuT * 0.7) * 0.25;
-    Character.animate(menuAvatar, menuAnim, dt);
-  }
-  function menuFrame(dt) {
-    menuT += dt;
-    const sp = menuAvatar.spot;
-    const cam = Render.camera;
-    const a = sp.a + Math.sin(menuT * 0.08) * 0.25;
-    const dx = Math.cos(a), dz = Math.sin(a);
-    cam.position.set(sp.x + dx * 5.6 - dz * 1.2, sp.y + 1.9, sp.z + dz * 5.6 + dx * 1.2);
-    cam.fov = 48; cam.updateProjectionMatrix();
-    const look = new THREE.Vector3(sp.x, sp.y + 1.25, sp.z);
-    cam.lookAt(look);
-    cam.rotateY(0.34);
-    menuAvatar.root.rotation.y = Math.atan2(-dx, -dz) + 0.35;
-    animateMenuAvatar(dt);
-    Render.frame(dt, { focus: look, localId: -1 });
-  }
-
-  // ---------- dev harness ----------
-  function setupDev() {
-    const ce = console.error.bind(console);
-    console.error = (...a) => { if (window.T) T.errs.push(a.map(String).join(' ').slice(0, 400)); ce(...a); };
-    window.T = {
-      errs: [],
-      G: () => G, host: () => host, me: () => me, ctl,
-      startBR(bots = 10) { SETTINGS.br.bots = bots; startOffline('br'); return 'ok'; },
-      startDuel() { startOffline('duel'); return 'ok'; },
-      run(sec) { const n = Math.round(sec / STEP); for (let i = 0; i < n; i++) { host.tick(STEP); host.drain(); } return T.status(); },
-      status() { if (!G) return 'menu'; return { phase: G.phase, time: U.r1(G.time), alive: G.aliveCount(), me: { hp: me.hp, sh: me.sh, state: me.state, x: U.r1(me.x), y: U.r1(me.y), z: U.r1(me.z), alive: me.alive }, pieces: G.structs.map.size, loot: G.loot.size, storm: G.storm && { r: U.r1(G.storm.r), st: G.storm.st, i: G.storm.i }, duel: G.duel && { ...G.duel } }; },
-      tp(x, z, y) { me.x = x; me.z = z; me.y = y !== undefined ? y : G.T.h(x, z) + 0.5; me.vy = 0; me.state = 'ground'; prev = { x: me.x, y: me.y, z: me.z }; camY = null; return [me.x, me.y, me.z]; },
-      look(yaw, pitch) { ctl.yaw = yaw; ctl.pitch = pitch; },
-      give(w, r = 4) { const i = me.inv.s.indexOf(null); me.inv.s[i >= 0 ? i : 0] = { w, r, mag: WEAPONS[w].mag }; for (const a in me.inv.ammo) me.inv.ammo[a] = 500; me.inv.mats = [999, 999, 999]; },
-      mats() { me.inv.mats = [999, 999, 999]; },
-      build(piece, yaw = ctl.yaw, pitch = ctl.pitch) { ctl.piece = piece; ctl.yaw = yaw; ctl.pitch = pitch; const t = currentTarget(); const r = G.structs.check({ ...t, mat: ctl.mat }, me); if (!r) placeBuild(t); return { t, r }; },
-      target(piece, yaw = ctl.yaw, pitch = ctl.pitch) { ctl.piece = piece; ctl.yaw = yaw; ctl.pitch = pitch; return currentTarget(); },
-      step(n = 1, inp = {}) { for (let i = 0; i < n; i++) { prev = { x: me.x, y: me.y, z: me.z }; Phys.step(G, me, { yaw: ctl.yaw, ...inp }, STEP); if (host) { sendState(); host.tick(STEP); host.drain(); } } return [U.r2(me.x), U.r2(me.y), U.r2(me.z), me.onGround]; },
-      edit(k, mask, dir) { const p = G.structs.get(k); if (p) applyEdit(p, mask, dir); return p && p.mask; },
-      snap(name = 'snap', withHud = false) {
-        T.frames(1);
-        const c = Render.renderer.domElement;
-        return new Promise(res => c.toBlob(b => fetch('/__snap/' + name, { method: 'POST', body: b }).then(() => res('saved ' + name)).catch(e => res('fail ' + e)), 'image/jpeg', 0.85));
-      },
-      frames(n = 1, dt = 1 / 60) { for (let i = 0; i < n; i++) { try { if (state === 'game' && G) gameFrame(dt); else menuFrame(dt); } catch (e) { T.errs.push(String(e.stack || e)); break; } Input.endFrame(); } return T.errs.length ? T.errs.slice(-2) : 'ok'; },
-      lab(list, dist = 4, gap = 1.4) {
-        for (const a of T._lab || []) Render.scene.remove(a.root);
-        T._lab = [];
-        const fx = -Math.sin(ctl.yaw), fz = -Math.cos(ctl.yaw), rx = Math.cos(ctl.yaw), rz = -Math.sin(ctl.yaw);
-        list.forEach((o, i) => {
-          const a = Character.create(o.skin || 0);
-          const code = o.code || '';
-          if (code) Character.setHeld(a, code, code === 'pick' ? Models.pickaxe() : code.startsWith('w:') ? Models.gun(code.split(':')[1], +code.split(':')[2]) : Models.item(code.slice(2)));
-          const off = (i - (list.length - 1) / 2) * gap;
-          const x = me.x + fx * dist + rx * off, z = me.z + fz * dist + rz * off;
-          const yaw = ctl.yaw + Math.PI + (o.turn || 0);
-          a.root.position.set(x, (o.y || 0) + me.y, z);
-          a.root.rotation.y = yaw;
-          Render.scene.add(a.root);
-          const s = { state: o.state || 'ground', code, flags: o.flags || 0, pitch: o.pitch || 0, yaw, vx: -Math.sin(yaw) * (o.run || 0) + Math.cos(yaw) * (o.strafe || 0), vz: -Math.cos(yaw) * (o.run || 0) - Math.sin(yaw) * (o.strafe || 0), onGround: !o.air, swim: !!o.swim, swing: o.swing === undefined ? 1 : o.swing, fire: 0, time: 0, dive: o.dive || 0, menu: !!o.menu };
-          for (let k = 0; k < 90; k++) { s.time = k / 60 + (o.t || 0); a.lastYaw = yaw; Character.animate(a, s, 1 / 60); }
-          if (o.walk !== undefined) { a.walk = o.walk; Character.animate(a, s, 1 / 60); }
-          T._lab.push(a);
-        });
-        return T._lab.length;
-      },
-      closeup(i = 0, dist = 1.6, h = 1.5, ang = 0, fov = 40) {
-        const a = T._lab[i]; if (!a) return 'none';
-        const y = a.root.rotation.y + ang, p = a.root.position;
-        T.camOv = { p: [p.x - Math.sin(y) * dist, p.y + h, p.z - Math.cos(y) * dist], l: [p.x, p.y + h, p.z], fov, hide: true };
-        return 'ok';
-      },
-      lock: () => Input.lock(),
-      fakeLock() { Object.defineProperty(document, 'pointerLockElement', { get: () => document.getElementById('game'), configurable: true }); },
-    };
-  }
-
-  return { boot, startOffline, startOnline, leave, resume, openPause, get ctl() { return ctl; }, get G() { return G; }, get me() { return me; }, get state() { return state; }, get online() { return online; }, placeMenuAvatar, botDef };
-})();
-
-window.addEventListener('load', () => Main.boot());
+    const b =
