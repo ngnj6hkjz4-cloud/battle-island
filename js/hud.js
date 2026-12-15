@@ -9,8 +9,102 @@ const Hud = (() => {
   const dmgNums = [];
   let hitT = 0, hitHead = false, hurtDirs = [];
   let centerTimer = null;
+  let sgGap = 24, aimToggle = false, lastMode = 'combat', lastSlot = -1;
 
-  function init() { }
+  function ensureShotgunReticle() {
+    if (!document.getElementById('sg-reticle-style')) {
+      const st = document.createElement('style');
+      st.id = 'sg-reticle-style';
+      st.textContent = `
+        #crosshair .sg-reticle {
+          display: none;
+          position: absolute;
+          left: 50%;
+          top: 50%;
+          width: 160px;
+          height: 160px;
+          transform: translate(-50%, -50%);
+          pointer-events: none;
+          overflow: visible;
+        }
+        #crosshair.shotgun > :not(.sg-reticle) {
+          display: none !important;
+        }
+        #crosshair.shotgun .sg-reticle {
+          display: block;
+        }
+      `;
+      document.head.appendChild(st);
+    }
+    const ch = $('crosshair');
+    if (ch && !ch.querySelector('.sg-reticle')) {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'sg-reticle');
+      svg.setAttribute('viewBox', '-80 -80 160 160');
+      const bracketD = 'M0 11 L3.2 11 L3.2 6 L6 3.2 L11 3.2 L11 0 L4.6 0 L0 4.6 Z';
+      const centerD = 'M-2.6 -2.6 H2.6 V2.6 H-2.6 Z M-1.1 -1.1 V1.1 H1.1 V-1.1 Z';
+      svg.innerHTML = `
+        <path class="sg-c" d="${centerD}" fill="currentColor" fill-rule="evenodd" stroke="rgba(0,0,0,0.9)" stroke-width="1.2" paint-order="stroke fill" />
+        <path class="sg-tl" d="${bracketD}" fill="currentColor" stroke="rgba(0,0,0,0.9)" stroke-width="1.2" stroke-linejoin="miter" paint-order="stroke fill" />
+        <path class="sg-tr" d="${bracketD}" fill="currentColor" stroke="rgba(0,0,0,0.9)" stroke-width="1.2" stroke-linejoin="miter" paint-order="stroke fill" />
+        <path class="sg-bl" d="${bracketD}" fill="currentColor" stroke="rgba(0,0,0,0.9)" stroke-width="1.2" stroke-linejoin="miter" paint-order="stroke fill" />
+        <path class="sg-br" d="${bracketD}" fill="currentColor" stroke="rgba(0,0,0,0.9)" stroke-width="1.2" stroke-linejoin="miter" paint-order="stroke fill" />
+      `;
+      ch.appendChild(svg);
+    }
+  }
+
+  function ensureNumBuildSetting() {
+    if (typeof SETTINGS === 'undefined') return;
+    if (SETTINGS.numBuildKeys === undefined) SETTINGS.numBuildKeys = true;
+    let cb = document.getElementById('opt-numBuildKeys');
+    if (!cb) {
+      const anchor = document.getElementById('opt-autoMat') || document.getElementById('opt-turboBuild') || document.getElementById('opt-editOnRelease');
+      if (anchor && anchor.parentElement) {
+        const row = anchor.parentElement.cloneNode(true);
+        cb = row.querySelector('input[type="checkbox"]');
+        if (cb) {
+          cb.id = 'opt-numBuildKeys';
+          for (const node of row.childNodes) {
+            if (node.nodeType === 3 && node.textContent.trim()) {
+              node.textContent = ' 1–4 Select Build Pieces (in Build Mode)';
+              break;
+            }
+          }
+          const span = row.querySelector('span');
+          if (span && !span.classList.contains('chk')) span.textContent = '1–4 Select Build Pieces (in Build Mode)';
+          anchor.parentElement.insertAdjacentElement('afterend', row);
+        }
+      }
+    }
+    if (cb && !cb.dataset.boundNumBuild) {
+      cb.dataset.boundNumBuild = '1';
+      cb.checked = !!SETTINGS.numBuildKeys;
+      cb.addEventListener('change', () => {
+        SETTINGS.numBuildKeys = cb.checked;
+        lastHB = '';
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          try {
+            const v = JSON.parse(localStorage.getItem(k));
+            if (v && typeof v === 'object' && ('autoMat' in v || 'editOnRelease' in v || 'binds' in v)) {
+              v.numBuildKeys = SETTINGS.numBuildKeys;
+              localStorage.setItem(k, JSON.stringify(v));
+              break;
+            }
+          } catch (e) { /* ignore */ }
+        }
+      });
+    } else if (cb) {
+      cb.checked = !!SETTINGS.numBuildKeys;
+    }
+  }
+
+  function init() {
+    ensureShotgunReticle();
+    ensureNumBuildSetting();
+  }
 
   function iconFor(it) {
     if (!it) return '';
@@ -82,6 +176,8 @@ const Hud = (() => {
 
   function start(game, localPlayer) {
     G = game; me = localPlayer;
+    ensureShotgunReticle();
+    ensureNumBuildSetting();
     prerenderMap(G.W);
     feed.length = 0;
     $('killfeed').innerHTML = '';
@@ -89,7 +185,12 @@ const Hud = (() => {
     $('hud').classList.toggle('duel', G.mode === 'duel');
     buildHotbar();
   }
-  function stop() { $('hud').classList.add('hidden'); for (const d of dmgNums) d.el.remove(); dmgNums.length = 0; }
+  function stop() {
+    $('hud').classList.add('hidden');
+    if (Input.setBuildMode) Input.setBuildMode(false);
+    for (const d of dmgNums) d.el.remove();
+    dmgNums.length = 0;
+  }
 
   function buildHotbar() {
     const mt = $('mats');
@@ -192,6 +293,8 @@ const Hud = (() => {
   let lastHB = '';
   function update(dt, ctl) {
     if (!G || !me) return;
+    ensureNumBuildSetting();
+    if (Input.setBuildMode) Input.setBuildMode(ctl.mode === 'build');
     const lid = window.LOCAL_ID;
     const p = ctl.viewPlayer();
     // health
@@ -204,7 +307,7 @@ const Hud = (() => {
     $('sh-ghost').style.width = Math.max(parseFloat($('sh-ghost').style.width || 0) - dt * 40, sh) + '%';
     // hotbar
     const inv = me.inv;
-    const sig = JSON.stringify(inv.s) + me.slot + ctl.mode + (ctl.reloadT > 0) + Input.binds.slot1 + Input.binds.pickaxe;
+    const sig = JSON.stringify(inv.s) + me.slot + ctl.mode + (ctl.reloadT > 0) + Input.binds.slot1 + Input.binds.pickaxe + !!SETTINGS.numBuildKeys;
     if (sig !== lastHB) {
       lastHB = sig;
       const slots = $('hotbar').children;
@@ -264,16 +367,41 @@ const Hud = (() => {
     bb.classList.toggle('hidden', ctl.mode !== 'build');
     if (ctl.mode === 'build') {
       const keys = ['wall', 'floor', 'ramp', 'cone'];
-      [...bb.children].forEach((el, i) => { el.classList.toggle('sel', ctl.piece === keys[i]); el.querySelector('.key').textContent = Input.label(Input.binds[keys[i]]); });
+      [...bb.children].forEach((el, i) => {
+        el.classList.toggle('sel', ctl.piece === keys[i]);
+        const primary = Input.label(Input.binds[keys[i]]);
+        el.querySelector('.key').textContent = SETTINGS.numBuildKeys ? `${primary} / ${i + 1}` : primary;
+      });
     }
     $('edit-hint').classList.toggle('hidden', ctl.mode !== 'edit');
     if (ctl.mode === 'edit') $('edit-hint').innerHTML = `<b>EDITING</b> ${Input.label(Input.binds.editSelect)} select &nbsp;·&nbsp; ${Input.label(Input.binds.resetEdit)} reset &nbsp;·&nbsp; ${Input.label(Input.binds.edit)} ${SETTINGS.editOnRelease ? 'or release ' : ''}confirm`;
     // crosshair
+    ensureShotgunReticle();
     const ch = $('crosshair');
     const spr = Math.min(48, 5 + ctl.spreadPx * 0.75);
     ch.style.setProperty('--gap', spr + 'px');
-    ch.className = ctl.mode === 'combat' ? (ctl.scoped ? 'hidden' : (me.slot === 0 ? 'dot' : (isWeapon(held) && WEAPONS[held.w].cls === 'shotgun' ? 'circle' : ''))) : 'build';
+    const isShotgun = ctl.mode === 'combat' && !ctl.scoped && me.slot > 0 && isWeapon(held) && WEAPONS[held.w].cls === 'shotgun';
+    ch.className = ctl.mode === 'combat' ? (ctl.scoped ? 'hidden' : (me.slot === 0 ? 'dot' : (isShotgun ? 'shotgun' : ''))) : 'build';
     ch.style.color = SETTINGS.crosshair;
+    // track ADS / scoping state for shotgun crosshair sizing
+    if (ctl.mode !== lastMode || me.slot !== lastSlot || ctl.reloadT > 0 || ctl.useT > 0) {
+      aimToggle = false;
+      lastMode = ctl.mode;
+      lastSlot = me.slot;
+    }
+    if (isShotgun && !SETTINGS.holdAim && Input.hit('aim')) aimToggle = !aimToggle;
+    const isAiming = isShotgun && (ctl.ads !== undefined ? !!ctl.ads : (SETTINGS.holdAim ? Input.held('aim') : aimToggle));
+    if (isShotgun) {
+      const bloomExtra = Math.max(0, (ctl.spreadPx - (isAiming ? 12 : 24)) * 0.45);
+      const targetGap = isAiming ? (11 + bloomExtra * 0.5) : (25 + bloomExtra);
+      sgGap += (targetGap - sgGap) * Math.min(1, dt * 18);
+      const g = sgGap.toFixed(2);
+      const tl = ch.querySelector('.sg-tl'), tr = ch.querySelector('.sg-tr'), bl = ch.querySelector('.sg-bl'), br = ch.querySelector('.sg-br');
+      if (tl) tl.setAttribute('transform', `translate(${-g}, ${-g})`);
+      if (tr) tr.setAttribute('transform', `translate(${g}, ${-g}) scale(-1, 1)`);
+      if (bl) bl.setAttribute('transform', `translate(${-g}, ${g}) scale(1, -1)`);
+      if (br) br.setAttribute('transform', `translate(${g}, ${g}) scale(-1, -1)`);
+    }
     $('scope').classList.toggle('hidden', !ctl.scoped);
     // hitmarker
     hitT -= dt;
