@@ -43,9 +43,9 @@ const WEAPONS = {
   burst: { name: 'Burst Rifle', cls: 'ar', ammo: 'medium', dmg: 27, head: 1.5, rate: 2.1, burst: 3, burstGap: 0.075, mag: 30, reload: 2.7, spread: [0.045, 0.009], bloom: 0.004, bloomMax: 0.035, recoil: 0.007, range: 450, falloff: [[60, 1], [120, 0.85], [220, 0.7]], auto: false, zoom: 1.45, rar: [0, 1, 2, 3, 4], weight: 6, sound: 'rifle' },
   heavyar: { name: 'Heavy Assault Rifle', cls: 'ar', ammo: 'medium', dmg: 38, head: 1.5, rate: 3.8, mag: 25, reload: 2.9, spread: [0.05, 0.015], bloom: 0.009, bloomMax: 0.05, recoil: 0.02, range: 450, falloff: [[60, 1], [120, 0.85], [220, 0.7]], auto: true, zoom: 1.45, rar: [2, 3, 4], weight: 4, sound: 'heavy' },
   scoped: { name: 'Scoped Rifle', cls: 'ar', ammo: 'medium', dmg: 25, head: 1.6, rate: 3.5, mag: 20, reload: 2.3, spread: [0.06, 0.002], bloom: 0.002, bloomMax: 0.01, recoil: 0.01, range: 500, falloff: [[100, 1], [250, 0.85]], auto: true, zoom: 3.0, scope: true, rar: [2, 3, 4], weight: 3, sound: 'rifle' },
-  pump: { name: 'Pump Shotgun', cls: 'shotgun', ammo: 'shells', dmg: 9.5, pellets: 10, head: 2.0, rate: 0.75, mag: 5, shellReload: 0.55, spread: [0.075, 0.06], recoil: 0.05, range: 45, falloff: [[6, 1], [12, 0.75], [22, 0.42], [40, 0.15]], auto: false, zoom: 1.15, rar: [1, 2, 3, 4], weight: 8, sound: 'shotgun' },
-  tac: { name: 'Tactical Shotgun', cls: 'shotgun', ammo: 'shells', dmg: 7.5, pellets: 9, head: 2.0, rate: 1.5, mag: 8, shellReload: 0.45, spread: [0.085, 0.07], recoil: 0.04, range: 45, falloff: [[6, 1], [12, 0.75], [22, 0.42], [40, 0.15]], auto: false, zoom: 1.15, rar: [0, 1, 2, 3, 4], weight: 8, sound: 'shotgun' },
-  drum: { name: 'Drum Shotgun', cls: 'shotgun', ammo: 'shells', dmg: 5.6, pellets: 8, head: 1.75, rate: 2.6, mag: 10, reload: 4.4, spread: [0.09, 0.075], recoil: 0.03, range: 40, falloff: [[6, 1], [12, 0.7], [22, 0.4], [40, 0.12]], auto: true, zoom: 1.15, rar: [1, 2, 3], weight: 5, sound: 'shotgun' },
+  pump: { name: 'Pump Shotgun', cls: 'shotgun', ammo: 'shells', dmg: 9.5, pellets: 10, head: 2.0, rate: 0.75, mag: 5, shellReload: 0.55, spread: [0.08, 0.036], recoil: 0.05, range: 45, falloff: [[6, 1], [12, 0.75], [22, 0.42], [40, 0.15]], auto: false, zoom: 1.25, rar: [1, 2, 3, 4], weight: 8, sound: 'shotgun' },
+  tac: { name: 'Tactical Shotgun', cls: 'shotgun', ammo: 'shells', dmg: 7.5, pellets: 9, head: 2.0, rate: 1.5, mag: 8, shellReload: 0.45, spread: [0.09, 0.044], recoil: 0.04, range: 45, falloff: [[6, 1], [12, 0.75], [22, 0.42], [40, 0.15]], auto: false, zoom: 1.25, rar: [0, 1, 2, 3, 4], weight: 8, sound: 'shotgun' },
+  drum: { name: 'Drum Shotgun', cls: 'shotgun', ammo: 'shells', dmg: 5.6, pellets: 8, head: 1.75, rate: 2.6, mag: 10, reload: 4.4, spread: [0.095, 0.05], recoil: 0.03, range: 40, falloff: [[6, 1], [12, 0.7], [22, 0.4], [40, 0.12]], auto: true, zoom: 1.25, rar: [1, 2, 3], weight: 5, sound: 'shotgun' },
   smg: { name: 'SMG', cls: 'smg', ammo: 'light', dmg: 17, head: 1.75, rate: 11, mag: 30, reload: 2.2, spread: [0.055, 0.035], bloom: 0.003, bloomMax: 0.03, recoil: 0.005, range: 200, falloff: [[20, 1], [40, 0.8], [80, 0.6]], auto: true, zoom: 1.25, rar: [0, 1, 2, 3, 4], weight: 8, sound: 'smg' },
   stinger: { name: 'Stinger SMG', cls: 'smg', ammo: 'light', dmg: 15, head: 1.75, rate: 14, mag: 25, reload: 2.0, spread: [0.06, 0.04], bloom: 0.003, bloomMax: 0.03, recoil: 0.004, range: 180, falloff: [[18, 1], [36, 0.8], [70, 0.55]], auto: true, zoom: 1.25, rar: [1, 2, 3, 4], weight: 6, sound: 'smg' },
   pistol: { name: 'Pistol', cls: 'pistol', ammo: 'light', dmg: 24, head: 2.0, rate: 6.5, mag: 16, reload: 1.5, spread: [0.03, 0.012], bloom: 0.008, bloomMax: 0.04, recoil: 0.012, range: 250, falloff: [[30, 1], [60, 0.8], [120, 0.6]], auto: false, zoom: 1.25, rar: [0, 1, 2, 3, 4], weight: 7, sound: 'pistol' },
@@ -58,7 +58,7 @@ const WEAPONS = {
   minigun: { name: 'Minigun', cls: 'smg', ammo: 'light', dmg: 18, head: 1.5, rate: 12, mag: 0, spin: 0.75, spread: [0.065, 0.05], bloom: 0.001, bloomMax: 0.02, recoil: 0.003, range: 250, falloff: [[30, 1], [60, 0.8], [120, 0.6]], auto: true, zoom: 1.2, rar: [3, 4], weight: 2, sound: 'smg' },
   // Mythics (fixed stats, rare chest drops)
   tempest: { name: 'Tempest Rifle', cls: 'ar', ammo: 'medium', dmg: 40, head: 1.6, rate: 6.4, mag: 35, reload: 2.0, spread: [0.035, 0.007], bloom: 0.004, bloomMax: 0.03, recoil: 0.007, range: 500, falloff: [[80, 1], [160, 0.85]], auto: true, zoom: 1.5, rar: [5], weight: 0, mythic: true, sound: 'rifle' },
-  dragon: { name: 'Dragonbreath Pump', cls: 'shotgun', ammo: 'shells', dmg: 11.5, pellets: 10, head: 2.0, rate: 0.85, mag: 6, shellReload: 0.42, spread: [0.07, 0.055], recoil: 0.05, range: 45, falloff: [[7, 1], [14, 0.78], [24, 0.45], [40, 0.18]], auto: false, zoom: 1.15, rar: [5], weight: 0, mythic: true, sound: 'shotgun' },
+  dragon: { name: 'Dragonbreath Pump', cls: 'shotgun', ammo: 'shells', dmg: 11.5, pellets: 10, head: 2.0, rate: 0.85, mag: 6, shellReload: 0.42, spread: [0.075, 0.032], recoil: 0.05, range: 45, falloff: [[7, 1], [14, 0.78], [24, 0.45], [40, 0.18]], auto: false, zoom: 1.25, rar: [5], weight: 0, mythic: true, sound: 'shotgun' },
   skybreaker: { name: 'Skybreaker', cls: 'sniper', ammo: 'heavy', dmg: 140, head: 2.5, rate: 0.6, mag: 4, reload: 2.5, spread: [0.1, 0.0], recoil: 0.06, range: 900, auto: false, zoom: 4.5, scope: true, proj: { speed: 620, grav: 6 }, rar: [5], weight: 0, mythic: true, sound: 'sniper' },
 };
 const PICKAXE = { name: 'Harvesting Tool', dmg: 20, struct: 50, rate: 1.55, range: 3.2 };
@@ -145,7 +145,7 @@ const DEFAULT_SETTINGS = {
   skin: 0,
   sens: 1.0, adsSens: 0.7, scopeSens: 0.45, buildSens: 1.0, editSens: 1.0, invertY: false,
   fov: 80,
-  editOnRelease: true, turboBuild: true, autoMat: true, holdAim: true, toggleSprint: false, autoSprint: false,
+  editOnRelease: true, turboBuild: true, autoMat: true, numBuildKeys: true, holdAim: true, toggleSprint: false, autoSprint: false,
   resetOnEditStart: false,
   quality: 'high', shadows: true, grass: true, renderScale: 1, showFps: false,
   volume: 0.7, sfx: 1, uiScale: 1,
