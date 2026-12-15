@@ -8,7 +8,11 @@ const Input = (() => {
   let capture = null;
   let binds = {};
   let enabled = false;
+  let buildMode = false;
   let canvas = null;
+
+  const BUILD_NUM_KEYS = { wall: 'Digit1', floor: 'Digit2', ramp: 'Digit3', cone: 'Digit4' };
+  const SLOT_NUM_KEYS = { slot1: 'Digit1', slot2: 'Digit2', slot3: 'Digit3', slot4: 'Digit4' };
 
   function setBinds(b) {
     binds = {};
@@ -85,12 +89,22 @@ const Input = (() => {
   const locked = () => !!document.pointerLockElement;
 
   const held = a => down.has(binds[a]);
-  const hit = a => pressed.has(binds[a]);
+  const hit = a => {
+    const useNumBuild = typeof SETTINGS !== 'undefined' && SETTINGS.numBuildKeys && buildMode;
+    if (useNumBuild) {
+      if (BUILD_NUM_KEYS[a]) return pressed.has(binds[a]) || pressed.has(BUILD_NUM_KEYS[a]);
+      if (SLOT_NUM_KEYS[a] && binds[a] === SLOT_NUM_KEYS[a]) return false;
+    }
+    return pressed.has(binds[a]);
+  };
   const up = a => released.has(binds[a]);
+  const rawHit = code => pressed.has(code);
+  const rawHeld = code => down.has(code);
+  function setBuildMode(v) { buildMode = !!v; }
   function mouse() { const r = [mdx, mdy]; mdx = 0; mdy = 0; return r; }
   function endFrame() { pressed = new Set(); released = new Set(); }
   function captureNext(cb) { capture = cb; }
-  function setEnabled(v) { enabled = v; if (!v) clear(); }
+  function setEnabled(v) { enabled = v; if (!v) { clear(); buildMode = false; } }
 
   const NAMES = { Mouse0: 'LMB', Mouse1: 'MMB', Mouse2: 'RMB', Mouse3: 'Mouse 4', Mouse4: 'Mouse 5', WheelUp: 'Wheel Up', WheelDown: 'Wheel Down', Space: 'Space', ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift', ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl', AltLeft: 'L-Alt', AltRight: 'R-Alt', CapsLock: 'Caps', Tab: 'Tab', Enter: 'Enter', Backspace: 'Bksp', Backquote: '`', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\' };
   function label(code) {
@@ -102,5 +116,5 @@ const Input = (() => {
     return code;
   }
 
-  return { init, setBinds, codeOf, held, hit, up, mouse, endFrame, captureNext, setEnabled, lock, unlock, locked, label, clear, get binds() { return binds; } };
+  return { init, setBinds, codeOf, held, hit, up, rawHit, rawHeld, setBuildMode, mouse, endFrame, captureNext, setEnabled, lock, unlock, locked, label, clear, get binds() { return binds; } };
 })();
