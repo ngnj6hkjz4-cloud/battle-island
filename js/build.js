@@ -1,5 +1,5 @@
 'use strict';
-// Building grid: pieces, slots, collision shapes, ray tests, support and placement targeting.
+// Building grid: pieces, slots, collision shapes, ray tests, support, smart targeting, and editing.
 //
 // Grid cell is S x S x S. Every piece lives in a unique slot, so two pieces can never overlap:
 //   wall  'z' : plane z = gz*S, spanning x in [gx*S, gx*S+S]       key Zgx,gy,gz
@@ -12,6 +12,9 @@ const Build = (() => {
   const HT = WALL_T / 2;
   const DX = [0, 1, 0, -1], DZ = [1, 0, -1, 0];
   const FULL = { wall: 511, floor: 15, cone: 15, ramp: 0 };
+  const MAX_REACH_XZ = S * 1.85;
+  const MAX_REACH_UP = S * 1.95;
+  const MAX_REACH_DOWN = S * 1.65;
   let activeStructs = null;
 
   function keyOf(p) {
@@ -28,6 +31,24 @@ const Build = (() => {
       case 'ramp': return [x0, y0 - HT, z0, x0 + S, y0 + S + HT, z0 + S];
       default: return [x0, y0 - HT, z0, x0 + S, y0 + HT + CONE_H, z0 + S];
     }
+  }
+
+  function pieceCenter(p) {
+    const b = p.box || aabb(p);
+    return { x: (b[0] + b[3]) * 0.5, y: (b[1] + b[4]) * 0.5, z: (b[2] + b[5]) * 0.5 };
+  }
+
+  // True 3D reach check from player torso to the closest point on the piece's AABB.
+  function inRange(desc, pl) {
+    if (!pl) return true;
+    const b = desc.box || aabb(desc);
+    const py = pl.y + 1.1;
+    const cx = U.clamp(pl.x, b[0], b[3]);
+    const cy = U.clamp(py, b[1], b[4]);
+    const cz = U.clamp(pl.z, b[2], b[5]);
+    const dxz = Math.hypot(cx - pl.x, cz - pl.z);
+    const dy = cy - py;
+    return dxz <= MAX_REACH_XZ && dy <= MAX_REACH_UP && dy >= -MAX_REACH_DOWN;
   }
 
   // Collision boxes for walls and floors, merged along rows so edited pieces stay cheap.
@@ -56,6 +77,31 @@ const Build = (() => {
       }
     }
     return out;
+  }
+
+  function activeBoxes(p) {
+    if (!p.mask) return [p.box || aabb(p)];
+    if (p.type === 'wall' || p.type === 'floor') return (p.cb && p.cb.length) ? p.cb : boxes(p);
+    if (p.type === 'cone') {
+      const x0 = p.gx * S, y0 = p.gy * S, z0 = p.gz * S, h = S / 2;
+      const out = [];
+      for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+        if (p.mask & (1 << (j * 2 + i))) continue;
+        out.push([x0 + i * h, y0 - HT, z0 + j * h, x0 + (i + 1) * h, y0 + CONE_H, z0 + (j + 1) * h]);
+      }
+      return out.length ? out : [p.box || aabb(p)];
+    }
+    return [p.box || aabb(p)];
+  }
+
+  function boxesTouch(A, B) {
+    let pos = 0;
+    for (let i = 0; i < 3; i++) {
+      const ov = Math.min(A[i + 3], B[i + 3]) - Math.max(A[i], B[i]);
+      if (ov < -0.08) return false;
+      if (ov > 0.06) pos++;
+    }
+    return pos >= 2;
   }
 
   // ramp: mid-plane height y = y0 + u, where u = a*x + b*z + c ranges 0..S across the cell
@@ -102,7 +148,7 @@ const Build = (() => {
       if (tb < t1) t1 = tb;
       if (t0 > t1) return null;
     }
-    if (n === 0) return { t: 0, n: { x: -d.x, y: -d.y, z: -d.z } }; // started inside
+    if (n === 0) return { t: 0, n: { x: -d.x, y: -d.y, z: -d.z } };
     const ax = Math.abs(n) - 1, sg = n > 0 ? 1 : -1;
     return { t: t0, n: { x: ax === 0 ? sg : 0, y: ax === 1 ? sg : 0, z: ax === 2 ? sg : 0 } };
   }
@@ -224,8 +270,10 @@ const Build = (() => {
       if (this.map.has(p.k)) return null;
       if (p.mask === undefined) p.mask = 0;
       if (p.born === undefined) p.born = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (p.maxHp === undefined) p.maxHp = 150;
-      if (p.hp === undefined) p.hp = p.maxHp;
+      const defHp = (typeof MATS !== 'undefined' && MATS[p.mat]) ? MATS[p.mat].hp : 150;
+      if (p.max === undefined) p.max = p.maxHp !== undefined ? p.maxHp : defHp;
+      if (p.maxHp === undefined) p.maxHp = p.max;
+      if (p.hp === undefined) p.hp = p.max;
       this.refresh(p);
       this.map.set(p.k, p);
       for (const c of this.colKeys(p)) {
@@ -246,7 +294,6 @@ const Build = (() => {
       return p;
     }
     get(k) { return this.map.get(k); }
-    // iterate unique pieces whose columns intersect the XZ rectangle
     forRect(minx, minz, maxx, maxz, fn) {
       const st = ++this.stamp;
       const cx0 = Math.floor(minx / S), cx1 = Math.floor(maxx / S);
@@ -275,22 +322,34 @@ const Build = (() => {
       });
       return best;
     }
-    grounded(p) {
+    terrainStats(p) {
       const T = this.T, b = p.box;
-      const pts = [[b[0], b[2]], [b[3], b[2]], [b[0], b[5]], [b[3], b[5]], [(b[0] + b[3]) / 2, (b[2] + b[5]) / 2]];
-      let hmax = -1e9;
-      for (const q of pts) hmax = Math.max(hmax, T.h(q[0], q[1]));
-      return b[1] <= hmax + 0.35;
+      if (!T || typeof T.h !== 'function') return { hmin: -1e9, hmax: -1e9, hmid: -1e9 };
+      const midX = (b[0] + b[3]) * 0.5, midZ = (b[2] + b[5]) * 0.5;
+      const hmid = T.h(midX, midZ);
+      let hmin = hmid, hmax = hmid;
+      for (const q of [[b[0], b[2]], [b[3], b[2]], [b[0], b[5]], [b[3], b[5]]]) {
+        const h = T.h(q[0], q[1]);
+        if (h < hmin) hmin = h;
+        if (h > hmax) hmax = h;
+      }
+      return { hmin, hmax, hmid };
+    }
+    grounded(p) {
+      const b = p.box;
+      const { hmin, hmax, hmid } = this.terrainStats(p);
+      // Must touch ground at or near base, while rejecting pieces buried completely underground
+      return b[1] <= hmax + 0.38 && b[4] > Math.min(hmin, hmid) + 0.15;
     }
     connected(a, b) {
-      const A = a.box, B = b.box;
-      let pos = 0;
-      for (let i = 0; i < 3; i++) {
-        const ov = Math.min(A[i + 3], B[i + 3]) - Math.max(A[i], B[i]);
-        if (ov < -0.06) return false;
-        if (ov > 0.06) pos++;
+      if (!a.mask && !b.mask) return boxesTouch(a.box, b.box);
+      const ab = activeBoxes(a), bb = activeBoxes(b);
+      for (let i = 0; i < ab.length; i++) {
+        for (let j = 0; j < bb.length; j++) {
+          if (boxesTouch(ab[i], bb[j])) return true;
+        }
       }
-      return pos >= 2;
+      return false;
     }
     neighbors(p) {
       const out = [], b = p.box;
@@ -298,7 +357,6 @@ const Build = (() => {
       return out;
     }
     supported(p) { return this.grounded(p) || this.neighbors(p).length > 0; }
-    // After a piece is removed, find neighbor groups that lost their connection to the ground.
     unsupportedAfter(neigh) {
       const doomed = [];
       const seen = new Set();
@@ -316,18 +374,20 @@ const Build = (() => {
         }
         for (const k of local) seen.add(k);
         if (!ok) for (const q of comp) doomed.push(q);
-        if (!ok) for (const k of local) { const q = this.map.get(k); if (q && !comp.includes(q)) doomed.push(q); }
       }
       return doomed;
     }
-    // Validate a placement descriptor; returns '' if fine or a reason.
-    check(desc) {
-      if (desc.gy < -3 || desc.gy > 45) return 'Too high';
+    // Validate a placement descriptor (and optional player reach); returns '' if valid or a reason string.
+    check(desc, pl) {
+      if (desc.gy < -3 || desc.gy > 45) return 'Out of bounds';
       const p = { ...desc, mask: 0 };
       const k = keyOf(p);
       if (this.map.has(k)) return 'Occupied';
       p.k = k;
       this.refresh(p);
+      if (pl && !inRange(p, pl)) return 'Out of range';
+      const { hmin, hmid } = this.terrainStats(p);
+      if (p.box[4] <= Math.min(hmin, hmid) + 0.1) return 'Blocked by terrain';
       if (!this.grounded(p)) {
         let any = false;
         const b = p.box;
@@ -338,7 +398,6 @@ const Build = (() => {
     }
   }
 
-  // Grid traversal over XZ columns of size cs along a normalized 3D direction.
   function ddaCols(ox, oz, dx, dz, maxT, cs, fn) {
     let cx = Math.floor(ox / cs), cz = Math.floor(oz / cs);
     const sx = dx > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
@@ -353,7 +412,7 @@ const Build = (() => {
     }
   }
 
-  // ---------- placement targeting (Fortnite-style raycast + grid snap) ----------
+  // ---------- placement targeting (Fortnite-style crosshair raycast + intent solver) ----------
   function cardinal(yaw) {
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     if (Math.abs(fx) > Math.abs(fz)) return fx > 0 ? 1 : 3;
@@ -377,7 +436,7 @@ const Build = (() => {
       { d: 3, v: fx }      // -x
     ];
     dists.sort((a, b) => a.v - b.v);
-    if (dists[0].v < 0.36) return wallOnEdge(gx, gz, dists[0].d, gy);
+    if (dists[0].v < 0.42) return wallOnEdge(gx, gz, dists[0].d, gy);
     return wallOnEdge(gx, gz, fallbackDir, gy);
   }
 
@@ -389,8 +448,65 @@ const Build = (() => {
     return hit;
   }
 
-  function hasSlot(st, desc) {
-    return !!(st && st.get(keyOf(desc)));
+  // Align local player aim ray with the third-person camera crosshair to eliminate parallax offset.
+  function getAimRay(pl, yaw, pitch, st, eye) {
+    const cp = Math.cos(pitch);
+    const rawDir = { x: -Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp };
+    const eyeH = (pl && pl.eyeH !== undefined) ? pl.eyeH : Math.min(1.65, S * 0.55);
+    const o = eye
+      ? { x: eye.x, y: eye.y, z: eye.z }
+      : (pl && pl.eye)
+        ? { x: pl.eye.x, y: pl.eye.y, z: pl.eye.z }
+        : { x: pl.x, y: (pl && pl.eyeY !== undefined ? pl.eyeY : pl.y + eyeH), z: pl.z };
+
+    if (!eye && pl && typeof window !== 'undefined' && pl.id === window.LOCAL_ID && window.Render && Render.camera && typeof THREE !== 'undefined') {
+      const cam = Render.camera;
+      const cd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+      const co = { x: cam.position.x, y: cam.position.y, z: cam.position.z };
+      const skip = Math.max(0, (o.x - co.x) * cd.x + (o.y - co.y) * cd.y + (o.z - co.z) * cd.z) + 0.25;
+      const so = { x: co.x + cd.x * skip, y: co.y + cd.y * skip, z: co.z + cd.z * skip };
+      const reach = S * 2.2;
+      const camHit = traceLook(st, so, { x: cd.x, y: cd.y, z: cd.z }, reach);
+      const aimPt = camHit
+        ? camHit.point
+        : { x: so.x + cd.x * reach, y: so.y + cd.y * reach, z: so.z + cd.z * reach };
+      const dx = aimPt.x - o.x, dy = aimPt.y - o.y, dz = aimPt.z - o.z;
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-4) return { o, dir: { x: dx / len, y: dy / len, z: dz / len } };
+    }
+    return { o, dir: rawDir };
+  }
+
+  // Evaluate ranked placement candidates, ensuring reach, support, and smart extension over occupied slots.
+  function pickBestCandidate(candidates, pl, st) {
+    const seen = new Set();
+    let fallbackOccupied = null;
+    let fallbackInvalid = null;
+
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const cand = { ...raw };
+      const k = keyOf(cand);
+      if (seen.has(k)) continue;
+      seen.add(k);
+
+      if (!inRange(cand, pl)) continue;
+      if (!st) return cand;
+
+      const reason = st.check(cand, pl);
+      if (!reason) return cand;
+      if (reason === 'Occupied' && !fallbackOccupied) fallbackOccupied = cand;
+      else if (reason !== 'Occupied' && !fallbackInvalid) fallbackInvalid = cand;
+    }
+
+    if (fallbackOccupied) return fallbackOccupied;
+    if (fallbackInvalid) return fallbackInvalid;
+
+    // Last resort: clamp first candidate into player's immediate cell so ghost stays bounded
+    const base = candidates[0];
+    const cx = Math.floor(pl.x / S), cz = Math.floor(pl.z / S);
+    const L = Math.floor((pl.y + 0.5) / S);
+    return { ...base, gx: cx, gy: U.clamp(base.gy, L - 1, L + 1), gz: cz };
   }
 
   // sup: {y, piece} support under the player's feet (or null)
@@ -407,183 +523,200 @@ const Build = (() => {
     }
     const L = Math.floor((H + 0.6) / S);
     const rampDir = (d + rot) & 3;
+    const { o, dir } = getAimRay(pl, yaw, pitch, st, eye);
 
-    const cp = Math.cos(pitch);
-    const dir = { x: -Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp };
-    const eyeH = (pl && pl.eyeH !== undefined) ? pl.eyeH : Math.min(1.65, S * 0.55);
-    const o = eye
-      ? { x: eye.x, y: eye.y, z: eye.z }
-      : (pl && pl.eye)
-        ? { x: pl.eye.x, y: pl.eye.y, z: pl.eye.z }
-        : { x: pl.x, y: (pl && pl.eyeY !== undefined ? pl.eyeY : pl.y + eyeH), z: pl.z };
-
-    const reach = S * 1.65;
+    const reach = S * 1.9;
     const hit = traceLook(st, o, dir, reach);
-    const clampCell = (gx, gz) => [U.clamp(gx, cx - 1, cx + 1), U.clamp(gz, cz - 1, cz + 1)];
+    const cands = [];
+    const push = c => { if (c) cands.push(c); };
 
-    // 1. Looking directly at an existing wall -> snap to the grid area in front of the wall (or cap/stack above)
+    // 1. Aiming directly at an existing wall
     if (hit && hit.piece && hit.piece.type === 'wall') {
       const W = hit.piece;
       const P = hit.point;
       const N = hit.n;
-      // Offset along the wall's outward normal into the cell in front of the wall
       const frontX = P.x + N.x * (S * 0.35);
       const frontZ = P.z + N.z * (S * 0.35);
-      const [fgx, fgz] = clampCell(Math.floor(frontX / S), Math.floor(frontZ / S));
+      const backX = P.x - N.x * (S * 0.35);
+      const backZ = P.z - N.z * (S * 0.35);
+      const fgx = Math.floor(frontX / S), fgz = Math.floor(frontZ / S);
+      const bgx = Math.floor(backX / S), bgz = Math.floor(backZ / S);
       const u = U.clamp(W.axis === 'z' ? (P.x / S - W.gx) : (P.z / S - W.gz), 0, 1);
       const v = U.clamp(P.y / S - W.gy, 0, 1);
 
       if (type === 'wall') {
-        // Looking at upper third of a wall -> stack a wall directly above it
-        if (v > 0.64) {
-          const topWall = { type: 'wall', axis: W.axis, gx: W.gx, gy: W.gy + 1, gz: W.gz };
-          if (!hasSlot(st, topWall)) return topWall;
+        // Stack upward when aiming at upper third or looking steep up
+        if (v > 0.62 || pitch > 0.36) {
+          push({ type: 'wall', axis: W.axis, gx: W.gx, gy: W.gy + 1, gz: W.gz });
         }
-        // Looking near left/right edge of a wall -> close the box side wall or extend horizontally
-        if (u < 0.24 || u > 0.76) {
+        // Corner turn (90s / box-up) or horizontal wall extension when aiming near left/right edge
+        if (u < 0.26 || u > 0.74) {
           const side = u < 0.5 ? -1 : 1;
           const tangDot = W.axis === 'z' ? dir.x * side : dir.z * side;
-          if (fgx === cx && fgz === cz && tangDot > 0.32) {
-            const sideDir = W.axis === 'z' ? (side > 0 ? 1 : 3) : (side > 0 ? 0 : 2);
-            const sideWall = wallOnEdge(fgx, fgz, sideDir, W.gy);
-            if (!hasSlot(st, sideWall)) return sideWall;
+          const sideDir = W.axis === 'z' ? (side > 0 ? 1 : 3) : (side > 0 ? 0 : 2);
+          if (fgx === cx && fgz === cz && tangDot > 0.28) {
+            push(wallOnEdge(fgx, fgz, sideDir, W.gy));
           }
-          const adjWall = W.axis === 'z'
+          push(W.axis === 'z'
             ? { type: 'wall', axis: 'z', gx: W.gx + side, gy: W.gy, gz: W.gz }
-            : { type: 'wall', axis: 'x', gx: W.gx, gy: W.gy, gz: W.gz + side };
-          if (!hasSlot(st, adjWall)) return adjWall;
+            : { type: 'wall', axis: 'x', gx: W.gx, gy: W.gy, gz: W.gz + side });
+          push(wallOnEdge(fgx, fgz, sideDir, W.gy));
         }
-        // Looking at a wall across an empty tile -> place on the closer grid boundary in front of it
+        // Defensive snap closer to player if looking across an empty tile at a distant wall
         if (fgx !== cx || fgz !== cz) {
-          const nearWall = wallOnEdge(cx, cz, d, W.gy);
-          if (!hasSlot(st, nearWall)) return nearWall;
+          push(wallOnEdge(cx, cz, d, W.gy));
         }
-        // Fallback: stack above if available
-        return { type: 'wall', axis: W.axis, gx: W.gx, gy: W.gy + 1, gz: W.gz };
-      }
-
-      if (type === 'floor' || type === 'cone') {
-        let gy = v > 0.56 ? W.gy + 1 : W.gy;
-        const cand = { type, gx: fgx, gy, gz: fgz };
-        if (gy === W.gy && v > 0.36 && hasSlot(st, cand)) {
-          const upper = { type, gx: fgx, gy: W.gy + 1, gz: fgz };
-          if (!hasSlot(st, upper)) return upper;
+        // Drop-down snap when aiming near bottom edge
+        if (v < 0.25) {
+          push({ type: 'wall', axis: W.axis, gx: W.gx, gy: W.gy - 1, gz: W.gz });
         }
-        return cand;
+        push({ type: 'wall', axis: W.axis, gx: W.gx, gy: W.gy + 1, gz: W.gz });
+        push(wallOnEdge(cx, cz, d, L));
+      } else if (type === 'floor' || type === 'cone') {
+        const topGy = v > 0.52 ? W.gy + 1 : W.gy;
+        push({ type, gx: fgx, gy: topGy, gz: fgz });
+        if (topGy === W.gy && v > 0.34) {
+          push({ type, gx: fgx, gy: W.gy + 1, gz: fgz });
+        }
+        push({ type, gx: bgx, gy: topGy, gz: bgz });
+        push({ type, gx: fgx, gy: W.gy, gz: fgz });
+      } else {
+        // Ramp bracing against wall
+        const gy = (v > 0.72 && pitch > 0.34) ? W.gy + 1 : W.gy;
+        push({ type: 'ramp', gx: fgx, gy, gz: fgz, dir: rampDir });
+        push({ type: 'ramp', gx: fgx, gy: W.gy, gz: fgz, dir: rampDir });
+        push({ type: 'ramp', gx: bgx, gy, gz: bgz, dir: rampDir });
       }
-
-      // Ramp: places cleanly on the grid square right in front of the wall
-      const gy = (v > 0.72 && pitch > 0.32) ? W.gy + 1 : W.gy;
-      return { type: 'ramp', gx: fgx, gy, gz: fgz, dir: rampDir };
     }
 
-    // 2. Looking at a floor, ramp, cone, or terrain -> snap directly to that grid cell
-    if (hit) {
+    // 2. Aiming at a floor, ramp, cone, or terrain
+    if (hit && (!hit.piece || hit.piece.type !== 'wall')) {
       const P = hit.point;
       const Qx = P.x + hit.n.x * 0.05;
       const Qy = P.y + hit.n.y * 0.05;
       const Qz = P.z + hit.n.z * 0.05;
-      const [gx, gz] = clampCell(Math.floor(Qx / S), Math.floor(Qz / S));
+      const gx = Math.floor(Qx / S), gz = Math.floor(Qz / S);
       const hp = hit.piece;
 
       if (hp && hp.type === 'ramp') {
         const [a, b, c] = rampCoef(hp);
         const prog = U.clamp((a * P.x + b * P.z + c) / S, 0, 1);
-        const [rgx, rgz] = clampCell(hp.gx, hp.gz);
+        const nx = hp.gx + DX[hp.dir], nz = hp.gz + DZ[hp.dir];
 
         if (type === 'wall') {
           const gy = pitch > 0.58 ? hp.gy + 1 : hp.gy;
-          if (prog > 0.52) return wallOnEdge(rgx, rgz, d, gy);
-          return nearestEdgeWall(rgx, rgz, gy, Qx, Qz, d);
-        }
-        if (type === 'cone') {
-          if (prog > 0.5) return { type: 'cone', gx: rgx, gy: hp.gy + 1, gz: rgz };
-          return { type: 'cone', gx: rgx, gy: hp.gy, gz: rgz };
-        }
-        if (type === 'floor') {
-          if (prog > 0.52) {
-            if (pitch > 0.5) return { type: 'floor', gx: rgx, gy: hp.gy + 1, gz: rgz };
-            const [nx, nz] = clampCell(hp.gx + DX[hp.dir], hp.gz + DZ[hp.dir]);
-            return { type: 'floor', gx: nx, gy: hp.gy + 1, gz: nz };
+          if (prog > 0.46) {
+            push(wallOnEdge(hp.gx, hp.gz, hp.dir, gy));
+            push(wallOnEdge(hp.gx, hp.gz, d, gy));
+          } else {
+            push(nearestEdgeWall(hp.gx, hp.gz, gy, Qx, Qz, d));
+            push(wallOnEdge(hp.gx, hp.gz, hp.dir, gy));
           }
-          return { type: 'floor', gx: rgx, gy: hp.gy, gz: rgz };
+        } else if (type === 'cone') {
+          if (prog > 0.48) {
+            push({ type: 'cone', gx: hp.gx, gy: hp.gy + 1, gz: hp.gz });
+            push({ type: 'cone', gx: nx, gy: hp.gy + 1, gz: nz });
+          } else {
+            push({ type: 'cone', gx: hp.gx, gy: hp.gy, gz: hp.gz });
+            push({ type: 'cone', gx: hp.gx, gy: hp.gy + 1, gz: hp.gz });
+          }
+        } else if (type === 'floor') {
+          if (prog > 0.48) {
+            if (pitch > 0.5) push({ type: 'floor', gx: hp.gx, gy: hp.gy + 1, gz: hp.gz });
+            push({ type: 'floor', gx: nx, gy: hp.gy + 1, gz: nz });
+            push({ type: 'floor', gx: hp.gx, gy: hp.gy + 1, gz: hp.gz });
+          } else {
+            push({ type: 'floor', gx: hp.gx, gy: hp.gy, gz: hp.gz });
+            push({ type: 'floor', gx: nx, gy: hp.gy + 1, gz: nz });
+          }
+        } else {
+          // Ramp chaining
+          if (hit.n.y < -0.25) {
+            push({ type: 'ramp', gx: hp.gx, gy: hp.gy - 1, gz: hp.gz, dir: rampDir });
+          }
+          if (prog > 0.46) {
+            push({ type: 'ramp', gx: nx, gy: hp.gy + 1, gz: nz, dir: rampDir });
+            push({ type: 'ramp', gx: hp.gx + DX[d], gy: hp.gy + 1, gz: hp.gz + DZ[d], dir: rampDir });
+          }
+          push({ type: 'ramp', gx: hp.gx, gy: hp.gy, gz: hp.gz, dir: rampDir });
+          push({ type: 'ramp', gx: nx, gy: hp.gy + 1, gz: nz, dir: rampDir });
         }
-        // Ramp chaining up an existing ramp
-        if (prog > 0.52) {
-          const [nx, nz] = clampCell(hp.gx + DX[hp.dir], hp.gz + DZ[hp.dir]);
-          return { type: 'ramp', gx: nx, gy: hp.gy + 1, gz: nz, dir: rampDir };
+      } else {
+        let gy = hit.terrain
+          ? Math.round(P.y / S)
+          : (hp && hp.type === 'floor' && P.y < hp.gy * S ? hp.gy - 1 : (hp ? hp.gy : Math.floor((Qy + 0.35 * S) / S)));
+
+        if (type === 'wall') {
+          if (pitch > 0.62) gy = Math.max(gy, L + 1);
+          if (gx === cx && gz === cz) {
+            push(nearestEdgeWall(cx, cz, gy, Qx, Qz, d));
+          } else if (Math.abs(gx - cx) + Math.abs(gz - cz) === 1) {
+            const depth = d === 0 ? (Qz / S - gz) : d === 2 ? (1 - (Qz / S - gz)) : d === 1 ? (Qx / S - gx) : (1 - (Qx / S - gx));
+            if (depth < 0.5) push(wallOnEdge(cx, cz, d, gy));
+          }
+          push(nearestEdgeWall(gx, gz, gy, Qx, Qz, d));
+          push(wallOnEdge(gx, gz, d, gy));
+          push(wallOnEdge(cx, cz, d, gy));
+        } else if (type === 'floor') {
+          if (pitch > 0.58) push({ type: 'floor', gx: cx, gy: L + 1, gz: cz });
+          if (pitch < -0.78) push({ type: 'floor', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz });
+          push({ type: 'floor', gx, gy, gz });
+          // Turbo-bridge forward along aim direction if this floor cell is already built
+          push({ type: 'floor', gx: gx + DX[d], gy, gz: gz + DZ[d] });
+        } else if (type === 'cone') {
+          if (pitch > 0.56) push({ type: 'cone', gx: cx, gy: L + 1, gz: cz });
+          if (pitch < -0.76) push({ type: 'cone', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz });
+          push({ type: 'cone', gx, gy, gz });
+          push({ type: 'cone', gx: gx + DX[d], gy, gz: gz + DZ[d] });
+        } else {
+          if (pitch < -0.78) push({ type: 'ramp', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz, dir: rampDir });
+          push({ type: 'ramp', gx, gy, gz, dir: rampDir });
+          push({ type: 'ramp', gx: gx + DX[d], gy, gz: gz + DZ[d], dir: rampDir });
         }
-        return { type: 'ramp', gx: rgx, gy: hp.gy, gz: rgz, dir: rampDir };
       }
-
-      let gy = hit.terrain
-        ? Math.round(P.y / S)
-        : (hp && hp.type === 'floor' && P.y < hp.gy * S ? hp.gy - 1 : (hp ? hp.gy : Math.floor((Qy + 0.35 * S) / S)));
-
-      if (type === 'wall') {
-        if (pitch > 0.62) gy = Math.max(gy, L + 1);
-        if (gx === cx && gz === cz) return nearestEdgeWall(cx, cz, gy, Qx, Qz, d);
-        if (Math.abs(gx - cx) + Math.abs(gz - cz) === 1) {
-          const depth = d === 0 ? (Qz / S - gz) : d === 2 ? (1 - (Qz / S - gz)) : d === 1 ? (Qx / S - gx) : (1 - (Qx / S - gx));
-          if (depth < 0.52) return wallOnEdge(cx, cz, d, gy);
-        }
-        return wallOnEdge(gx, gz, d, gy);
-      }
-
-      if (type === 'floor') {
-        if (pitch > 0.56) return { type: 'floor', gx: cx, gy: L + 1, gz: cz };
-        const cand = { type: 'floor', gx, gy, gz };
-        // Turbo-bridging: if this floor slot is already filled, advance one tile forward
-        if (hp && hp.type === 'floor' && hasSlot(st, cand)) {
-          const [nx, nz] = clampCell(gx + DX[d], gz + DZ[d]);
-          const next = { type: 'floor', gx: nx, gy, gz: nz };
-          if (!hasSlot(st, next)) return next;
-        }
-        return cand;
-      }
-
-      if (type === 'cone') {
-        if (pitch > 0.56) return { type: 'cone', gx: cx, gy: L + 1, gz: cz };
-        return { type: 'cone', gx, gy, gz };
-      }
-
-      return { type: 'ramp', gx, gy, gz, dir: rampDir };
     }
 
-    // 3. Open-air projection (no surface hit within reach)
-    const airDist = S * 1.2;
+    // 3. Open-air projection (when looking into sky or extending off ledges)
+    const airDist = S * 1.15;
     const ax = o.x + dir.x * airDist;
     const ay = o.y + dir.y * airDist;
     const az = o.z + dir.z * airDist;
-    const [agx, agz] = clampCell(Math.floor(ax / S), Math.floor(az / S));
+    const agx = Math.floor(ax / S), agz = Math.floor(az / S);
 
     if (type === 'wall') {
       let gy = L;
-      if (pitch > 0.58) gy = L + 1;
-      else if (pitch < -0.88) gy = L - 1;
-      return wallOnEdge(cx, cz, d, gy);
-    }
-    if (type === 'floor' || type === 'cone') {
-      if (pitch > 0.52) return { type, gx: cx, gy: L + 1, gz: cz };
-      if (pitch < -0.75) return { type, gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz };
+      if (pitch > 0.56) gy = L + 1;
+      else if (pitch < -0.84) gy = L - 1;
+      push(wallOnEdge(cx, cz, d, gy));
+      push(wallOnEdge(cx + DX[d], cz + DZ[d], d, gy));
+      if (gy > L) push(wallOnEdge(cx, cz, d, L));
+    } else if (type === 'floor' || type === 'cone') {
+      if (pitch > 0.52) push({ type, gx: cx, gy: L + 1, gz: cz });
+      if (pitch < -0.75) push({ type, gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz });
       const gy = pitch > 0.22 ? L + 1 : L;
-      const [gx, gz] = (agx === cx && agz === cz) ? clampCell(cx + DX[d], cz + DZ[d]) : [agx, agz];
-      return { type, gx, gy, gz };
+      const [gx, gz] = (agx === cx && agz === cz) ? [cx + DX[d], cz + DZ[d]] : [agx, agz];
+      push({ type, gx, gy, gz });
+      push({ type, gx: cx + DX[d], gy, gz: cz + DZ[d] });
+      if (gy > L) push({ type, gx, gy: L, gz });
+    } else {
+      if (pitch > 0.66) push({ type: 'ramp', gx: cx + DX[d], gy: L + 1, gz: cz + DZ[d], dir: rampDir });
+      if (pitch < -0.80) push({ type: 'ramp', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz, dir: rampDir });
+      const [rgx, rgz] = (agx === cx && agz === cz) ? [cx + DX[d], cz + DZ[d]] : [agx, agz];
+      const rgy = Math.max(L, Math.floor((ay + 0.25 * S) / S));
+      push({ type: 'ramp', gx: rgx, gy: rgy, gz: rgz, dir: rampDir });
+      push({ type: 'ramp', gx: cx + DX[d], gy: L, gz: cz + DZ[d], dir: rampDir });
     }
-    if (pitch > 0.68) return { type: 'ramp', gx: cx + DX[d], gy: L + 1, gz: cz + DZ[d], dir: rampDir };
-    if (pitch < -0.82) return { type: 'ramp', gx: cx, gy: Math.floor((feet - HT + 0.6) / S), gz: cz, dir: rampDir };
-    const [rgx, rgz] = (agx === cx && agz === cz) ? clampCell(cx + DX[d], cz + DZ[d]) : [agx, agz];
-    return { type: 'ramp', gx: rgx, gy: Math.max(L, Math.floor((ay + 0.25 * S) / S)), gz: rgz, dir: rampDir };
+
+    return pickBestCandidate(cands, pl, st);
   }
 
   // ---------- editing ----------
-  // Tile layout for edit mode. Returns {cols, rows, idx(hitPoint) -> tile index or -1}
   function editGrid(p) {
     if (p.type === 'wall') return { cols: 3, rows: 3 };
     return { cols: 2, rows: 2 };
   }
 
-  // Ray vs the piece's edit plane -> tile index.
+  // Ray vs the piece's edit surface -> tile index (with forgiving edge margins for fast mouse flicks).
   function editTileAt(p, o, d) {
     const x0 = p.gx * S, y0 = p.gy * S, z0 = p.gz * S;
     let t = -1, u, v;
@@ -597,13 +730,12 @@ const Build = (() => {
         t = (x0 - o.x) / d.x; if (t < 0) return -1;
         u = (o.z + d.z * t - z0) / S; v = (o.y + d.y * t - y0) / S;
       }
-      if (u < -0.05 || u > 1.05 || v < -0.05 || v > 1.05) return -1;
+      if (u < -0.14 || u > 1.14 || v < -0.14 || v > 1.14) return -1;
       const c = U.clamp(Math.floor(u * 3), 0, 2), r = U.clamp(Math.floor(v * 3), 0, 2);
       return r * 3 + c;
     }
 
     if (p.type === 'cone') {
-      // Raycast against the full 4-quadrant pyramid surface first for zero-parallax corner selection
       const fullTris = coneTris({ ...p, mask: 0 });
       let bestT = Infinity;
       for (const tr of fullTris) {
@@ -628,12 +760,29 @@ const Build = (() => {
 
     if (t < 0) return -1;
     u = (o.x + d.x * t - x0) / S; v = (o.z + d.z * t - z0) / S;
-    if (u < -0.05 || u > 1.05 || v < -0.05 || v > 1.05) return -1;
+    if (u < -0.14 || u > 1.14 || v < -0.14 || v > 1.14) return -1;
     const i = U.clamp(Math.floor(u * 2), 0, 1), j = U.clamp(Math.floor(v * 2), 0, 1);
     return j * 2 + i;
   }
 
-  // World-space center of an edit tile (for drawing the overlay).
+  // Interpolate intermediate tiles along a fast mouse drag so corner/center tiles aren't skipped.
+  function editLineTiles(p, a, b) {
+    if (a < 0 || b < 0 || a === b) return b >= 0 ? [b] : [];
+    const cols = p.type === 'wall' ? 3 : 2;
+    const ac = a % cols, ar = (a / cols) | 0;
+    const bc = b % cols, br = (b / cols) | 0;
+    const steps = Math.max(Math.abs(bc - ac), Math.abs(br - ar));
+    const out = [];
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const c = Math.round(ac + (bc - ac) * t);
+      const r = Math.round(ar + (br - ar) * t);
+      const idx = r * cols + c;
+      if (!out.includes(idx)) out.push(idx);
+    }
+    return out;
+  }
+
   function tileCenter(p, idx) {
     const x0 = p.gx * S, y0 = p.gy * S, z0 = p.gz * S;
     if (p.type === 'wall') {
@@ -648,7 +797,6 @@ const Build = (() => {
     return { x, y: (sy !== null ? sy : y0) + 0.05, z };
   }
 
-  // Ramp edit: drag direction between two tiles -> ramp dir
   function rampDirFromDrag(a, b) {
     const ai = a % 2, aj = (a / 2) | 0, bi = b % 2, bj = (b / 2) | 0;
     const di = bi - ai, dj = bj - aj;
@@ -657,14 +805,44 @@ const Build = (() => {
     return dj > 0 ? 0 : 2;
   }
 
+  // Enforce Fortnite structural validity for edits (no split islands, floating top-only walls, or diagonal floors).
   function validMask(type, mask) {
     if (type === 'ramp') return true;
-    return (mask & FULL[type]) !== FULL[type];
+    const full = FULL[type];
+    const m = mask & full;
+    if (m === full) return false;
+    if (type === 'cone') return true;
+
+    const cols = type === 'wall' ? 3 : 2;
+    const rows = type === 'wall' ? 3 : 2;
+    const total = cols * rows;
+    const rem = [];
+    for (let i = 0; i < total; i++) if (!(m & (1 << i))) rem.push(i);
+    if (!rem.length) return false;
+
+    // 4-connected BFS across remaining tiles
+    const vis = new Set([rem[0]]);
+    const q = [rem[0]];
+    while (q.length) {
+      const cur = q.pop();
+      const c = cur % cols, r = (cur / cols) | 0;
+      for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nc = c + dc, nr = r + dr;
+        if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+        const ni = nr * cols + nc;
+        if (!(m & (1 << ni)) && !vis.has(ni)) { vis.add(ni); q.push(ni); }
+      }
+    }
+    if (vis.size !== rem.length) return false;
+
+    // Wall cannot leave only the top row floating with both bottom and middle rows removed
+    if (type === 'wall' && !rem.some(idx => ((idx / 3) | 0) <= 1)) return false;
+    return true;
   }
 
   return {
-    keyOf, aabb, boxes, surfaceAt, rayBox, rayPiece, rayTerrain, traceLook,
-    Structs, ddaCols, cardinal, target, editGrid, editTileAt, tileCenter,
+    keyOf, aabb, boxes, pieceCenter, inRange, surfaceAt, rayBox, rayPiece, rayTerrain, traceLook,
+    Structs, ddaCols, cardinal, target, editGrid, editTileAt, editLineTiles, tileCenter,
     rampDirFromDrag, validMask, rampCoef, coneTris, DX, DZ, FULL
   };
 })();
