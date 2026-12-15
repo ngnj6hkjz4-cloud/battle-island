@@ -128,7 +128,7 @@ const Main = (() => {
     G.on(onEvent);
     Render.load(G);
     Hud.start(G, me);
-    Object.assign(ctl, { mode: 'combat', piece: 'wall', mat: 0, rot: 0, edit: null, spectating: false, specTarget: null, reloadT: 0, useT: 0, ads: false, scoped: false, mapOpen: false, weak: null, bloom: 0 });
+    Object.assign(ctl, { mode: 'combat', piece: 'wall', mat: 0, rot: 0, edit: null, spectating: false, specTarget: null, reloadT: 0, useT: 0, ads: false, scoped: false, mapOpen: false, weak: null, bloom: 0, lastPlacedKey: '' });
     ctl.yaw = me.yaw; ctl.pitch = G.mode === 'br' ? -0.3 : 0;
     me.slot = G.mode === 'duel' ? 1 : 0;
     prev = { x: me.x, y: me.y, z: me.z };
@@ -223,7 +223,6 @@ const Main = (() => {
         for (const e of ev.e) {
           FX.tracer(mz, { x: e[0], y: e[1], z: e[2] }, 0xfff0b8, 0.05, ev.e.length > 1);
           if (e[3]) FX.impact({ x: e[0], y: e[1], z: e[2] }, { x: 0, y: 1, z: 0 }, e[3] === 1 ? 'player' : e[3] === 2 ? 'terrain' : 'piece');
-          // near-miss whiz
           if (me && me.alive) {
             const d = Math.hypot(e[0] - me.x, e[2] - me.z);
             if (d < 3 && e[3] !== 1) Sfx.play('whiz');
@@ -427,7 +426,6 @@ const Main = (() => {
 
     // mode switches
     if (ground && !frozen) {
-      // like Fortnite: the harvesting key toggles back to the last weapon if the pickaxe is already out
       if (Input.hit('pickaxe')) selectSlot(me.slot === 0 && ctl.mode === 'combat' && ctl.lastSlot && me.inv.s[ctl.lastSlot - 1] ? ctl.lastSlot : 0);
       for (let i = 1; i <= 5; i++) if (Input.hit('slot' + i)) selectSlot(i);
       if (ctl.mode === 'combat') { if (Input.hit('nextSlot')) cycleSlot(1); if (Input.hit('prevSlot')) cycleSlot(-1); }
@@ -469,7 +467,7 @@ const Main = (() => {
     if (G.duel && G.duel.state === 'countdown') return;
     const wasState = me.state;
     const ev = Phys.step(G, me, inp, dt);
-    inp.jumpP = false; // a press is used by one physics step only
+    inp.jumpP = false;
     if (ev.jumped) Sfx.play('jump');
     if (ev.landed) { Sfx.play('land'); FX.dust({ x: me.x, y: me.y, z: me.z }, wasState === 'glide' ? 14 : 6); }
     if (ev.glide || ev.unglide) Sfx.play('glide');
@@ -480,7 +478,6 @@ const Main = (() => {
       FX.dust({ x: me.x, y: me.y, z: me.z }, 18);
     }
 
-    // footsteps
     const sp = Math.hypot(me.vx, me.vz);
     if (me.onGround && sp > 2) {
       ctl.stepT -= dt * sp / 5.5;
@@ -521,7 +518,6 @@ const Main = (() => {
     ctl.fireCd -= dt; ctl.meleeCd -= dt;
     ctl.sinceShot = (ctl.sinceShot || 0) + dt;
     ctl.bloom = Math.max(0, ctl.bloom - dt * 0.12);
-    // ADS
     if (isWeapon(it)) ctl.ads = Input.held('aim') && ctl.useT <= 0;
     const st = isWeapon(it) ? weaponStats(it.w, it.r) : null;
     ctl.scoped = !!(st && st.scope && ctl.ads);
@@ -555,10 +551,9 @@ const Main = (() => {
         else if (d.trap) placePad();
         else if (Inv.canUse(me, it)) { ctl.useT = d.time; ctl.useMax = d.time; ctl.useName = d.name; ctl.useSlot = me.slot; ctl.useItem = it.c; }
         else Hud.toast(d.shield ? 'Shield is already full' : 'Health is already full', 'warn');
-      } else if (Input.held('fire') && !d.throw && !d.trap && Inv.canUse(me, it) && ctl.autoUseT === undefined) { /* hold-to-chain handled by repeat presses */ }
+      }
       return;
     }
-    // weapons
     const mag = st.mag;
     if (Input.hit('reload') && mag > 0 && it.mag < mag && me.inv.ammo[st.ammo] > 0 && ctl.reloadT <= 0) startReload(st);
     if (Input.hit('drop')) { dropHeld(); return; }
@@ -665,7 +660,6 @@ const Main = (() => {
       if (h && (h.kind === 'prop' || (h.kind === 'piece' && h.piece.world))) {
         const id = h.prop ? 'p' + h.prop.id : h.piece.k;
         if (ctl.weak && ctl.weak.id === id && Math.hypot(h.p.x - ctl.weak.x, h.p.y - ctl.weak.y, h.p.z - ctl.weak.z) < 0.55) crit = true;
-        // next weak point: somewhere else on the same surface
         const n = h.n;
         const tx = -n.z, tz = n.x;
         const a = (Math.random() - 0.5) * 1.6, b = (Math.random() - 0.3) * 1.2;
@@ -675,7 +669,7 @@ const Main = (() => {
         Sfx.play('pick', null, { m: mat, crit });
       } else if (h) {
         FX.harvest(h.p, h.n, h.piece ? h.piece.mat : -1, false);
-        Sfx.play('pick', null, { m: h.piece ? h.piece.mat : h.kind === 'player' ? -1 : -1 });
+        Sfx.play('pick', null, { m: h.piece ? h.piece.mat : -1 });
         ctl.weak = null;
       } else ctl.weak = null;
       act({ a: 'melee', o: [o.x, o.y, o.z], d: [dx, dy, dz], crit });
@@ -757,7 +751,7 @@ const Main = (() => {
   }
   function currentTarget() {
     const sup = Phys.supportBelow(G, me.x, me.y + 0.1, me.z, 3.5);
-    return Build.target(ctl.piece, me, ctl.yaw, ctl.pitch, ctl.rot, sup);
+    return Build.target(ctl.piece, me, ctl.yaw, ctl.pitch, ctl.rot, sup, G.structs, eye());
   }
   function building(dt) {
     ctl.buildCd -= dt;
@@ -768,14 +762,16 @@ const Main = (() => {
       if (m !== undefined) ctl.mat = m;
     }
     const t = currentTarget();
+    const key = Build.keyOf(t);
     const reason = G.structs.check({ ...t, mat: ctl.mat }, me);
     const ok = !reason && me.inv.mats[ctl.mat] >= BUILD_COST;
     const occupied = reason === 'Occupied';
+    // Hide ghost if slot is already built so holding turbo-build never spams fallback cells
     Render.ghost(occupied ? null : t, ok);
     const press = Input.hit('place');
     const hold = SETTINGS.turboBuild && Input.held('place');
-    if ((press || hold) && ok && ctl.buildCd <= 0) {
-      const key = Build.keyOf(t);
+    if (press) ctl.lastPlacedKey = '';
+    if ((press || hold) && ok && ctl.buildCd <= 0 && (press || key !== ctl.lastPlacedKey)) {
       placeBuild(t);
       ctl.lastPlacedKey = key;
       ctl.buildCd = 0.05;
@@ -797,19 +793,38 @@ const Main = (() => {
   }
 
   // ---------- editing ----------
+  function editAimRay() {
+    return Build.getAimRay(me, ctl.yaw, ctl.pitch, G.structs, eye());
+  }
   function startEdit() {
-    const { o, d } = camRay();
-    const skip = 1.5;
-    const so = { x: o.x + d.x * skip, y: o.y + d.y * skip, z: o.z + d.z * skip };
-    const h = G.structs.raycast(so, d, 9);
-    if (!h) return;
-    const p = h.piece;
-    const hp = { x: so.x + d.x * h.t, y: so.y + d.y * h.t, z: so.z + d.z * h.t };
-    if (Math.hypot(hp.x - me.x, hp.y - me.y - 1, hp.z - me.z) > 6.5) return;
+    const { o, dir } = editAimRay();
+    let p = null;
+
+    // 1. Direct crosshair raycast from player's eye
+    const h = G.structs.raycast(o, dir, 7.2);
+    if (h) {
+      const hp = { x: o.x + dir.x * h.t, y: o.y + dir.y * h.t, z: o.z + dir.z * h.t };
+      if (Math.hypot(hp.x - me.x, hp.y - me.y - 1.1, hp.z - me.z) <= 6.8) p = h.piece;
+    }
+
+    // 2. Fortnite Blueprint Edit: if in build mode, allow editing an existing piece matching the held blueprint slot
+    if ((!p || (ctl.mode === 'build' && p.type !== ctl.piece)) && ctl.mode === 'build') {
+      const bt = currentTarget();
+      const bp = G.structs.get(Build.keyOf(bt));
+      if (bp && (bp.world || bp.owner === me.id) && Build.inRange(bp, me)) p = bp;
+    }
+
+    if (!p) return;
     if (!p.world && p.owner !== me.id) { Hud.toast("You can only edit your own builds", 'warn'); return; }
     const sel = new Set();
-    if (p.type !== 'ramp' && !SETTINGS.resetOnEditStart) for (let i = 0; i < 9; i++) if (p.mask & (1 << i)) sel.add(i);
-    ctl.edit = { k: p.k, p, sel, orig: p.mask, dragMode: null, dragStart: -1, dragEnd: -1, lastTile: -1, dir: p.dir, prevMode: ctl.mode, hover: -1 };
+    if (p.type !== 'ramp' && !SETTINGS.resetOnEditStart) {
+      for (let i = 0; i < 9; i++) if (p.mask & (1 << i)) sel.add(i);
+    }
+    ctl.edit = {
+      k: p.k, p, sel, orig: p.mask,
+      dragMode: null, dragStart: -1, dragEnd: -1, lastTile: -1,
+      dir: p.dir, prevMode: ctl.mode, hover: -1
+    };
     ctl.mode = 'edit';
     ctl.reloadT = 0; ctl.useT = 0;
     Sfx.play('editSel');
@@ -831,7 +846,10 @@ const Main = (() => {
       } else {
         let mask = 0;
         for (const i of e.sel) mask |= 1 << i;
-        if (mask !== p.mask && Build.validMask(p.type, mask)) applyEdit(p, mask);
+        if (mask !== p.mask) {
+          if (Build.validMask(p.type, mask)) applyEdit(p, mask);
+          else Hud.toast('Invalid edit shape', 'warn');
+        }
       }
     }
     cancelEdit();
@@ -856,10 +874,11 @@ const Main = (() => {
     const p = e && G.structs.get(e.k);
     if (!p) { cancelEdit(); return; }
     const b = p.box;
-    if (Math.hypot((b[0] + b[3]) / 2 - me.x, (b[1] + b[4]) / 2 - me.y - 1, (b[2] + b[5]) / 2 - me.z) > 9) { cancelEdit(); return; }
+    if (Math.hypot((b[0] + b[3]) / 2 - me.x, (b[1] + b[4]) / 2 - me.y - 1.1, (b[2] + b[5]) / 2 - me.z) > 8.5) { cancelEdit(); return; }
     if (Input.hit('resetEdit')) { resetEdit(); return; }
-    const { o, d } = camRay();
-    const tile = Build.editTileAt(p, o, d);
+    const { o, dir } = editAimRay();
+    const dragging = Input.held('editSelect') && (e.dragMode !== null || e.dragStart >= 0);
+    const tile = Build.editTileAt(p, o, dir, dragging);
     e.hover = tile;
     if (Input.hit('editSelect') && tile >= 0) {
       e.lastTile = tile;
@@ -871,7 +890,7 @@ const Main = (() => {
         if (e.dragStart >= 0 && tile !== e.dragEnd) {
           e.dragEnd = tile;
           const nd = Build.rampDirFromDrag(e.dragStart, tile);
-          if (nd >= 0) { e.dir = nd; Sfx.play('editSel'); }
+          if (nd >= 0 && nd !== e.dir) { e.dir = nd; Sfx.play('editSel'); }
         }
       } else if (e.dragMode !== null) {
         const path = e.lastTile >= 0 ? Build.editLineTiles(p, e.lastTile, tile) : [tile];
@@ -881,6 +900,7 @@ const Main = (() => {
     }
     if (Input.up('editSelect')) {
       e.dragMode = null;
+      e.dragStart = -1;
       e.lastTile = -1;
       if (SETTINGS.editOnRelease) { confirmEdit(); return; }
     }
@@ -894,7 +914,6 @@ const Main = (() => {
   }
 
   // ---------- camera ----------
-  const tmpV = new THREE.Vector3();
   function camera(dt, alpha) {
     const cam = Render.camera;
     const vfov = h => 2 * Math.atan(Math.tan(h * Math.PI / 360) / (16 / 9)) * 180 / Math.PI;
@@ -1024,19 +1043,16 @@ const Main = (() => {
       if (acc > STEP * 6) acc = 0;
       netFrame(dt);
     }
-    // pending prediction timeout
     const nowMs = performance.now();
     for (const [k, t] of pending) if (nowMs - t > 1500) { pending.delete(k); const p = G.structs.get(k); if (p && p.pending) G.apply({ t: 'sRem', k, why: 'rej' }); }
     smoothOthers(dt);
     FX.syncProjectiles(G, dt);
     const view = camera(dt, U.clamp(acc / STEP, 0, 1));
-    // weak point marker
     if (ctl.weak && me.slot === 0 && ctl.mode === 'combat') FX.weakPoint(ctl.weak);
-    // aimed piece hp
     ctl.aimPiece = null;
     if (me.alive && me.state === 'ground') {
-      const { o, d } = camRay();
-      const h = G.structs.raycast({ x: o.x + d.x * 1.5, y: o.y + d.y * 1.5, z: o.z + d.z * 1.5 }, d, 30);
+      const { o, dir } = editAimRay();
+      const h = G.structs.raycast(o, dir, 30);
       if (h && (ctl.mode !== 'combat' || h.piece.hp < h.piece.max || me.slot === 0)) ctl.aimPiece = h.piece;
     }
     FX.stormSpecks(Render.camera.position, G.storm);
@@ -1073,12 +1089,10 @@ const Main = (() => {
     menuAnim.lookYaw = Math.sin(menuT * 0.7) * 0.25;
     Character.animate(menuAvatar, menuAnim, dt);
   }
-  // menu: slow orbit over the island with the player's character
   function menuFrame(dt) {
     menuT += dt;
     const sp = menuAvatar.spot;
     const cam = Render.camera;
-    // camera stands outside town looking back at the character, with the houses behind them
     const a = sp.a + Math.sin(menuT * 0.08) * 0.25;
     const dx = Math.cos(a), dz = Math.sin(a);
     cam.position.set(sp.x + dx * 5.6 - dz * 1.2, sp.y + 1.9, sp.z + dz * 5.6 + dx * 1.2);
@@ -1110,15 +1124,12 @@ const Main = (() => {
       target(piece, yaw = ctl.yaw, pitch = ctl.pitch) { ctl.piece = piece; ctl.yaw = yaw; ctl.pitch = pitch; return currentTarget(); },
       step(n = 1, inp = {}) { for (let i = 0; i < n; i++) { prev = { x: me.x, y: me.y, z: me.z }; Phys.step(G, me, { yaw: ctl.yaw, ...inp }, STEP); if (host) { sendState(); host.tick(STEP); host.drain(); } } return [U.r2(me.x), U.r2(me.y), U.r2(me.z), me.onGround]; },
       edit(k, mask, dir) { const p = G.structs.get(k); if (p) applyEdit(p, mask, dir); return p && p.mask; },
-      // render one frame and save the canvas through the dev server (works even when the pane is throttled)
       snap(name = 'snap', withHud = false) {
         T.frames(1);
         const c = Render.renderer.domElement;
         return new Promise(res => c.toBlob(b => fetch('/__snap/' + name, { method: 'POST', body: b }).then(() => res('saved ' + name)).catch(e => res('fail ' + e)), 'image/jpeg', 0.85));
       },
-      // drive frames by hand (the preview pane throttles requestAnimationFrame when hidden)
       frames(n = 1, dt = 1 / 60) { for (let i = 0; i < n; i++) { try { if (state === 'game' && G) gameFrame(dt); else menuFrame(dt); } catch (e) { T.errs.push(String(e.stack || e)); break; } Input.endFrame(); } return T.errs.length ? T.errs.slice(-2) : 'ok'; },
-      // pose lab: line up characters in front of the camera, facing it
       lab(list, dist = 4, gap = 1.4) {
         for (const a of T._lab || []) Render.scene.remove(a.root);
         T._lab = [];
@@ -1140,7 +1151,6 @@ const Main = (() => {
         });
         return T._lab.length;
       },
-      // frame lab character i from the front (ang turns around it, h = look height)
       closeup(i = 0, dist = 1.6, h = 1.5, ang = 0, fov = 40) {
         const a = T._lab[i]; if (!a) return 'none';
         const y = a.root.rotation.y + ang, p = a.root.position;
