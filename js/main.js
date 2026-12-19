@@ -15,6 +15,18 @@ function saveSettings() { U.store('buildfall_settings_v1', SETTINGS); }
 const STATS = U.load('buildfall_stats_v1', { matches: 0, wins: 0, kills: 0, duels: 0, duelWins: 0, best: 0, builds: 0 });
 function saveStats() { U.store('buildfall_stats_v1', STATS); }
 
+function showBootError(label, err) {
+  console.error('[Battle Island] ' + label, err);
+  let box = document.getElementById('boot-err');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'boot-err';
+    box.style.cssText = 'position:fixed;bottom:16px;left:16px;right:16px;max-height:40vh;overflow:auto;background:rgba(20,0,0,0.9);color:#ffb4b4;border:1px solid #ff5555;border-radius:8px;padding:12px 14px;font:13px/1.4 monospace;z-index:99999;white-space:pre-wrap;';
+    document.body.appendChild(box);
+  }
+  box.textContent += `[${label}] ${err && (err.stack || err.message || err)}\n`;
+}
+
 const Main = (() => {
   const STEP = 1 / 60;
   let G = null, host = null, me = null, online = false;
@@ -39,22 +51,34 @@ const Main = (() => {
 
   // ---------- boot ----------
   function boot() {
-    const canvas = document.getElementById('game');
-    Input.init(canvas);
-    Input.setBinds(SETTINGS.binds);
-    Render.init(canvas);
-    Render.setQuality(SETTINGS.quality, SETTINGS.shadows);
-    Sfx.setVolume(SETTINGS.volume);
-    Hud.init();
-    canvas.addEventListener('click', () => { if (state === 'game' && !paused) Input.lock(); });
-    document.addEventListener('pointerlockchange', () => {
-      if (state === 'game' && !document.pointerLockElement && !ctl.mapOpen && G && G.phase !== 'end') openPause();
-    });
-    document.addEventListener('keydown', e => {
-      if (e.code === 'Escape' && state === 'game' && paused && !document.querySelector('.bind .key.listening')) { e.preventDefault(); resume(); }
-    });
-    loadMenuWorld();
-    Menus.init();
+    try {
+      const canvas = document.getElementById('game');
+      Input.init(canvas);
+      Input.setBinds(SETTINGS.binds);
+      Render.init(canvas);
+      Render.setQuality(SETTINGS.quality, SETTINGS.shadows);
+      Sfx.setVolume(SETTINGS.volume);
+      Hud.init();
+      canvas.addEventListener('click', () => { if (state === 'game' && !paused) Input.lock(); });
+      document.addEventListener('pointerlockchange', () => {
+        if (state === 'game' && !document.pointerLockElement && !ctl.mapOpen && G && G.phase !== 'end') openPause();
+      });
+      document.addEventListener('keydown', e => {
+        if (e.code === 'Escape' && state === 'game' && paused && !document.querySelector('.bind .key.listening')) { e.preventDefault(); resume(); }
+      });
+    } catch (e) {
+      showBootError('boot init', e);
+    }
+    try {
+      loadMenuWorld();
+    } catch (e) {
+      showBootError('loadMenuWorld', e);
+    }
+    try {
+      Menus.init();
+    } catch (e) {
+      showBootError('Menus.init', e);
+    }
     requestAnimationFrame(loop);
     if (location.search.includes('dev')) setupDev();
   }
@@ -270,7 +294,6 @@ const Main = (() => {
     }
   }
 
-  // spent brass flies out of the ejection port
   function ejectCasing(p, st) {
     const a = Render.avatar(p.id);
     if (!a || !a.root.visible || !a.heldMesh || a.heldMesh.userData.eject > 50) return;
@@ -375,7 +398,6 @@ const Main = (() => {
     return { o: { x: cam.position.x, y: cam.position.y, z: cam.position.z }, d: { x: d.x, y: d.y, z: d.z } };
   }
   function eye() { return { x: me.x, y: me.y + PH.EYE, z: me.z }; }
-  // aim point from the crosshair, skipping anything between camera and player
   function aimPoint(dir, maxT = 600) {
     const { o } = camRay();
     const skip = Math.max(0, (o.x - me.x) * -dir.x + (o.y - me.y - PH.EYE) * -dir.y + (o.z - me.z) * -dir.z) + 0.3;
@@ -402,7 +424,6 @@ const Main = (() => {
 
   function controller(dt) {
     const frozen = G.duel && G.duel.state === 'countdown';
-    // look
     const [mx, my] = Input.mouse();
     let sens = SETTINGS.sens;
     if (ctl.scoped) sens *= SETTINGS.scopeSens; else if (ctl.ads) sens *= SETTINGS.adsSens;
@@ -424,7 +445,6 @@ const Main = (() => {
     }
     const ground = me.state === 'ground';
 
-    // mode switches
     if (ground && !frozen) {
       if (Input.hit('pickaxe')) selectSlot(me.slot === 0 && ctl.mode === 'combat' && ctl.lastSlot && me.inv.s[ctl.lastSlot - 1] ? ctl.lastSlot : 0);
       for (let i = 1; i <= 5; i++) if (Input.hit('slot' + i)) selectSlot(i);
@@ -434,7 +454,6 @@ const Main = (() => {
       if (Input.hit('edit')) { if (ctl.mode === 'edit') confirmEdit(); else startEdit(); }
     }
     if (!ground && ctl.mode !== 'combat') { cancelEdit(); ctl.mode = 'combat'; }
-    // movement input
     const inp = { yaw: ctl.yaw, mx: 0, mz: 0, jump: false, sprint: false, ads: false };
     if (!frozen && !ctl.mapOpen) {
       inp.mz = (Input.held('forward') ? 1 : 0) - (Input.held('back') ? 1 : 0);
@@ -766,7 +785,6 @@ const Main = (() => {
     const reason = G.structs.check({ ...t, mat: ctl.mat }, me);
     const ok = !reason && me.inv.mats[ctl.mat] >= BUILD_COST;
     const occupied = reason === 'Occupied';
-    // Hide ghost if slot is already built so holding turbo-build never spams fallback cells
     Render.ghost(occupied ? null : t, ok);
     const press = Input.hit('place');
     const hold = SETTINGS.turboBuild && Input.held('place');
@@ -800,14 +818,12 @@ const Main = (() => {
     const { o, dir } = editAimRay();
     let p = null;
 
-    // 1. Direct crosshair raycast against solid tiles
     const h = G.structs.raycast(o, dir, 7.2);
     if (h) {
       const hp = { x: o.x + dir.x * h.t, y: o.y + dir.y * h.t, z: o.z + dir.z * h.t };
       if (Math.hypot(hp.x - me.x, hp.y - me.y - 1.1, hp.z - me.z) <= 6.8) p = h.piece;
     }
 
-    // 2. Fallback bounding-box raycast so you can re-edit/reset your own builds through an open window or arch
     if (!p) {
       let bestT = 6.8;
       G.structs.forRect(me.x - 7, me.z - 7, me.x + 7, me.z + 7, q => {
@@ -820,7 +836,6 @@ const Main = (() => {
       });
     }
 
-    // 3. Fortnite Blueprint Edit: in build mode, allow editing an existing piece in the held blueprint slot
     if ((!p || (ctl.mode === 'build' && p.type !== ctl.piece)) && ctl.mode === 'build') {
       const bt = currentTarget();
       const bp = G.structs.get(Build.keyOf(bt));
@@ -996,7 +1011,9 @@ const Main = (() => {
     const a = sp.a + Math.sin(menuT * 0.15) * 0.25;
     cam.position.set(sp.x + Math.cos(a) * 4.2, sp.y + 1.9, sp.z + Math.sin(a) * 4.2);
     cam.lookAt(sp.x, sp.y + 1.2, sp.z);
-    if (Character.animate) Character.animate(menuAvatar, { dt, speed: 0, yaw: a + Math.PI, pitch: 0, onGround: true });
+    if (Character.animate) {
+      Character.animate(menuAvatar, { dt, speed: 0, yaw: a + Math.PI, pitch: 0, onGround: true });
+    }
   }
 
   // ---------- main loop ----------
@@ -1011,45 +1028,49 @@ const Main = (() => {
       fpsT = 0; fpsN = 0;
     }
 
-    if (state === 'menu') {
-      animateMenuAvatar(rawDt);
-      Render.render(menuGame, rawDt);
-      return;
-    }
-
-    if (!G || !me) return;
-    acc += rawDt;
-    while (acc >= STEP) {
-      if (!paused) controller(STEP);
-      physicsStep(STEP);
-      if (host) host.step(STEP);
-      G.update(STEP);
-      acc -= STEP;
-    }
-
-    for (const p of G.players.values()) {
-      if (p === me) { p.rx = p.x; p.ry = p.y; p.rz = p.z; p.ryaw = ctl.yaw; }
-      else {
-        p.rx += (p.x - p.rx) * Math.min(1, rawDt * 18);
-        p.ry += (p.y - p.ry) * Math.min(1, rawDt * 18);
-        p.rz += (p.z - p.rz) * Math.min(1, rawDt * 18);
-        p.ryaw = p.yaw;
+    try {
+      if (state === 'menu') {
+        animateMenuAvatar(rawDt);
+        if (typeof Render.render === 'function') Render.render(menuGame, rawDt);
+        return;
       }
-    }
 
-    if (online) {
-      stT += rawDt;
-      if (stT >= 1 / 20) { sendState(); stT = 0; }
-      if (host) {
-        snapT += rawDt;
-        if (snapT >= 1 / 20 && host.broadcastSnap) { host.broadcastSnap(); snapT = 0; }
+      if (!G || !me) return;
+      acc += rawDt;
+      while (acc >= STEP) {
+        if (!paused) controller(STEP);
+        physicsStep(STEP);
+        if (host) host.step(STEP);
+        G.update(STEP);
+        acc -= STEP;
       }
-    }
 
-    updateCamera(rawDt);
-    Render.render(G, rawDt);
-    Hud.update(G, me, ctl, rawDt);
-    Input.endFrame && Input.endFrame();
+      for (const p of G.players.values()) {
+        if (p === me) { p.rx = p.x; p.ry = p.y; p.rz = p.z; p.ryaw = ctl.yaw; }
+        else {
+          p.rx += (p.x - p.rx) * Math.min(1, rawDt * 18);
+          p.ry += (p.y - p.ry) * Math.min(1, rawDt * 18);
+          p.rz += (p.z - p.rz) * Math.min(1, rawDt * 18);
+          p.ryaw = p.yaw;
+        }
+      }
+
+      if (online) {
+        stT += rawDt;
+        if (stT >= 1 / 20) { sendState(); stT = 0; }
+        if (host) {
+          snapT += rawDt;
+          if (snapT >= 1 / 20 && host.broadcastSnap) { host.broadcastSnap(); snapT = 0; }
+        }
+      }
+
+      updateCamera(rawDt);
+      if (typeof Render.render === 'function') Render.render(G, rawDt);
+      Hud.update(G, me, ctl, rawDt);
+      if (Input.endFrame) Input.endFrame();
+    } catch (e) {
+      showBootError('loop', e);
+    }
   }
 
   function setupDev() { window.DEV = { G: () => G, me: () => me, ctl, Main }; }
