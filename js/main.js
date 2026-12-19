@@ -20,12 +20,12 @@ const Main = (() => {
   let G = null, host = null, me = null, online = false;
   let state = 'menu';
   let acc = 0, last = performance.now(), fpsT = 0, fpsN = 0;
-  let seq = 0, netT = 0, snapT = 0, stT = 0;
+  let seq = 0, snapT = 0, stT = 0;
   let paused = false;
   let menuGame = null, menuAvatar = null, menuT = 0;
   let prev = { x: 0, y: 0, z: 0 };
   let camY = null, shake = 0;
-  let warnedHost = false, warnedSim = false, warnedRender = false, warnedHud = false, warnedInput = false;
+  let warnedHud = false, warnedInput = false, warnedNet = false;
   const pending = new Map();
 
   const ctl = {
@@ -38,67 +38,7 @@ const Main = (() => {
     viewPlayer() { return ctl.spectating && ctl.specTarget ? { x: ctl.specTarget.rx, z: ctl.specTarget.rz } : { x: me ? me.rx : 0, z: me ? me.rz : 0 }; },
   };
 
-  // ---------- safe engine adapters ----------
-  function stepHost(dt) {
-    if (!host) return;
-    if (typeof host.tick === 'function') host.tick(dt);
-    else if (typeof host.update === 'function') host.update(dt);
-    else if (typeof host.step === 'function') host.step(dt);
-    else if (!warnedHost) {
-      warnedHost = true;
-      const proto = Object.getPrototypeOf(host);
-      console.warn('Host tick method not found. Available methods:', proto ? Object.getOwnPropertyNames(proto) : Object.keys(host));
-    }
-  }
-  function sendHostSnap() {
-    if (!host) return;
-    if (typeof host.broadcastSnap === 'function') host.broadcastSnap();
-    else if (typeof host.sendSnap === 'function') host.sendSnap();
-    else if (typeof host.snapshot === 'function') host.snapshot();
-    else if (typeof host.snap === 'function') host.snap();
-  }
-  function stepSim(dt) {
-    if (!G) return;
-    if (typeof G.tick === 'function') G.tick(dt);
-    else if (typeof G.update === 'function') G.update(dt);
-    else if (typeof G.step === 'function') G.step(dt);
-    else if (!warnedSim) {
-      warnedSim = true;
-      const proto = Object.getPrototypeOf(G);
-      console.warn('Game update method not found. Available methods:', proto ? Object.getOwnPropertyNames(proto) : Object.keys(G));
-    }
-  }
-  function renderFrame(g, dt, isMenu) {
-    if (!g) return;
-    const c = isMenu ? null : ctl;
-    if (typeof Render.frame === 'function') {
-      Render.frame(g, dt, c);
-      return;
-    }
-    if (typeof Render.render === 'function') {
-      Render.render(g, dt, c);
-      return;
-    }
-    if (typeof Render.draw === 'function') {
-      Render.draw(g, dt, c);
-      return;
-    }
-    if (typeof Render.update === 'function') {
-      Render.update(g, dt, c);
-      if (Render.renderer && Render.scene && Render.camera) Render.renderer.render(Render.scene, Render.camera);
-      return;
-    }
-    if (Render.renderer && Render.scene && Render.camera) {
-      Render.renderer.render(Render.scene, Render.camera);
-      if (!warnedRender) {
-        warnedRender = true;
-        console.warn('Render.frame/render/draw not found; falling back to Render.renderer.render(). Keys:', Object.keys(Render));
-      }
-    } else if (!warnedRender) {
-      warnedRender = true;
-      console.warn('No render method found on Render. Keys:', Object.keys(Render));
-    }
-  }
+  // ---------- adapters for modules not yet audited ----------
   function updateHud(dt) {
     if (typeof Hud.update === 'function') Hud.update(G, me, ctl, dt);
     else if (typeof Hud.tick === 'function') Hud.tick(G, me, ctl, dt);
@@ -118,12 +58,30 @@ const Main = (() => {
       console.warn('Input end-of-frame method not found. Keys:', Object.keys(Input));
     }
   }
+  function broadcastNet(msg) {
+    if (typeof Net.broadcast === 'function') Net.broadcast(msg);
+    else if (typeof Net.toAll === 'function') Net.toAll(msg);
+    else if (typeof Net.sendAll === 'function') Net.sendAll(msg);
+    else if (!warnedNet) {
+      warnedNet = true;
+      console.warn('Net broadcast method not found. Keys:', Object.keys(Net));
+    }
+  }
+  function drainHostEvents() {
+    if (!host) return;
+    const evs = host.drain();
+    if (!evs || !evs.length) return;
+    for (const ev of evs) {
+      if (ev.t === 'sHp' || ev.t === 'pHp') Render.onEvent(ev);
+    }
+    if (online) broadcastNet({ t: 'ev', l: evs });
+  }
   function syncLocalState() {
     if (!me) return;
     me.yaw = ctl.yaw;
     me.pitch = ctl.pitch;
     me.flags = flags();
-    if (typeof heldCode === 'function') me.held = heldCode(me);
+    if (me.inv && me.inv.s) me.held = heldCode(me);
   }
 
   // ---------- boot ----------
@@ -215,7 +173,11 @@ const Main = (() => {
     window.LOCAL_ID = cfg.you;
     host = isHost ? new Host(G) : null;
     me = G.players.get(cfg.you);
-    for (const p of G.players.values()) { p.rx = p.x; p.ry = p.y; p.rz = p.z; p.ryaw = p.yaw; }
+    for (const p of G.players.values()) {
+      p.rx = p.x; p.ry = p.y; p.rz = p.z;
+      p.ryaw = p.yaw || 0; p.rpitch = p.pitch || 0;
+      p.rvx = 0; p.rvz = 0; p.onGroundR = p.onGround !== false;
+    }
     G.on(onEvent);
     Render.load(G);
     Hud.start(G, me);
@@ -228,6 +190,8 @@ const Main = (() => {
     pending.clear();
     seq = 0;
     acc = 0;
+    snapT = 0;
+    stT = 0;
     last = performance.now();
     state = 'game';
     paused = false;
@@ -269,7 +233,7 @@ const Main = (() => {
       if (p === me) {
         p.hp = a[7]; p.sh = a[8]; p.kills = a[13];
         if (!a[11] && p.alive) { p.alive = false; p.state = 'dead'; }
-        if (a[12] !== p.tp || st === 'bus' || (st === 'dead')) {
+        if (a[12] !== p.tp || st === 'bus' || st === 'dead') {
           if (a[12] !== p.tp) { p.x = a[1]; p.y = a[2]; p.z = a[3]; p.vx = p.vy = p.vz = 0; p.rx = p.x; p.ry = p.y; p.rz = p.z; prev = { x: p.x, y: p.y, z: p.z }; ctl.yaw = a[4]; camY = null; if (st === 'ground') p.slot = a[14]; }
           p.state = st; p.tp = a[12];
           if (st === 'ground' && !p.alive && a[11]) p.alive = true;
@@ -590,8 +554,7 @@ const Main = (() => {
   }
   function sendState() {
     const s = { x: U.r2(me.x), y: U.r2(me.y), z: U.r2(me.z), vx: U.r1(me.vx), vy: U.r1(me.vy), vz: U.r1(me.vz), yaw: U.r2(ctl.yaw), pitch: U.r2(ctl.pitch), st: ST_CODE[me.state], f: flags(), sl: me.slot, tp: me.tp, g: me.onGround ? 1 : 0 };
-    me.yaw = ctl.yaw; me.pitch = ctl.pitch; me.flags = s.f;
-    me.held = heldCode(me);
+    syncLocalState();
     if (host) host.handleState(me.id, s);
     else Net.toHost({ t: 'st', s });
   }
@@ -709,7 +672,7 @@ const Main = (() => {
       let dx = ap.p.x - o.x, dy = ap.p.y - o.y, dz = ap.p.z - o.z;
       const l = Math.hypot(dx, dy, dz) || 1;
       dx /= l; dy /= l; dz /= l;
-      dirs.push([U.r2(dx * 100) / 100, U.r2(dy * 100) / 100, U.r2(dz * 100) / 100].map((v, k) => [dx, dy, dz][k]));
+      dirs.push([dx, dy, dz]);
       if (!st.proj) {
         const h = Phys.ray(G, o, { x: dx, y: dy, z: dz }, st.range, { players: G.alivePlayers(), ignore: me });
         const e = h ? h.p : { x: o.x + dx * st.range, y: o.y + dy * st.range, z: o.z + dz * st.range };
@@ -918,7 +881,8 @@ const Main = (() => {
     if (!p.world && p.owner !== me.id) { Hud.toast("You can only edit your own builds", 'warn'); return; }
     const sel = new Set();
     if (p.type !== 'ramp' && !SETTINGS.resetOnEditStart) {
-      for (let i = 0; i < 9; i++) if (p.mask & (1 << i)) sel.add(i);
+      const n = p.type === 'wall' ? 9 : 4;
+      for (let i = 0; i < n; i++) if (p.mask & (1 << i)) sel.add(i);
     }
     ctl.edit = {
       k: p.k, p, sel, orig: p.mask,
@@ -993,16 +957,18 @@ const Main = (() => {
       const hp = { x: o.x + dir.x * hit.t, y: o.y + dir.y * hit.t, z: o.z + dir.z * hit.t };
       if (Build.tileAt) {
         tile = Build.tileAt(p, hp);
-      } else {
-        const u = p.type === 'wall'
-          ? (p.axis === 0 ? (hp.x - b[0]) / (b[3] - b[0]) : (hp.z - b[2]) / (b[5] - b[2]))
-          : (hp.x - b[0]) / (b[3] - b[0]);
-        const v = p.type === 'wall'
-          ? (hp.y - b[1]) / (b[4] - b[1])
-          : (hp.z - b[2]) / (b[5] - b[2]);
+      } else if (p.type === 'wall') {
+        const u = p.axis === 'z' ? (hp.x - b[0]) / (b[3] - b[0]) : (hp.z - b[2]) / (b[5] - b[2]);
+        const v = (hp.y - b[1]) / (b[4] - b[1]);
         const col = U.clamp(Math.floor(u * 3), 0, 2);
         const row = U.clamp(Math.floor(v * 3), 0, 2);
         tile = row * 3 + col;
+      } else {
+        const u = (hp.x - b[0]) / (b[3] - b[0]);
+        const v = (hp.z - b[2]) / (b[5] - b[2]);
+        const col = U.clamp(Math.floor(u * 2), 0, 1);
+        const row = U.clamp(Math.floor(v * 2), 0, 1);
+        tile = row * 2 + col;
       }
     }
     e.hover = tile;
@@ -1024,7 +990,7 @@ const Main = (() => {
       confirmEdit();
       return;
     }
-    Render.edit(e);
+    Render.edit(p, e.sel, e.hover, e.dir);
   }
 
   // ---------- camera ----------
@@ -1042,10 +1008,10 @@ const Main = (() => {
     const sy = (Math.random() - 0.5) * shake * 0.25;
 
     if (focus.state === 'bus') {
-      const bp = typeof G.busPos === 'function' ? G.busPos(G.time) : (G.bus && typeof G.bus.x === 'number' ? G.bus : null);
+      const bp = typeof G.busPos === 'function' ? G.busPos(Math.max(0, G.time - 3)) : null;
       if (bp) {
-        cam.position.set(bp.x - U.fwdX(ctl.yaw) * 18, bp.y + 8 - Math.sin(ctl.pitch) * 10, bp.z - U.fwdZ(ctl.yaw) * 18);
-        cam.lookAt(bp.x, bp.y, bp.z);
+        cam.position.set(bp.x - U.fwdX(ctl.yaw) * 18, bp.y + 12 - Math.sin(ctl.pitch) * 10, bp.z - U.fwdZ(ctl.yaw) * 18);
+        cam.lookAt(bp.x, bp.y + 6, bp.z);
         return;
       }
     }
@@ -1123,7 +1089,13 @@ const Main = (() => {
 
     if (state === 'menu') {
       animateMenuAvatar(rawDt);
-      renderFrame(menuGame, rawDt, true);
+      const sp = menuAvatar && menuAvatar.spot ? menuAvatar.spot : { x: 0, y: 0, z: 0 };
+      Render.frame(rawDt, {
+        focus: { x: sp.x, y: sp.y + 1, z: sp.z },
+        inStorm: false,
+        localId: -1,
+        hideLocal: false,
+      });
       return;
     }
 
@@ -1133,32 +1105,56 @@ const Main = (() => {
       if (!paused) controller(STEP);
       physicsStep(STEP);
       syncLocalState();
-      stepHost(STEP);
-      stepSim(STEP);
+      if (host) host.tick(STEP);
+      else G.update(STEP);
       acc -= STEP;
     }
 
+    const interp = Math.min(1, rawDt * 18);
     for (const p of G.players.values()) {
-      if (p === me) { p.rx = p.x; p.ry = p.y; p.rz = p.z; p.ryaw = ctl.yaw; }
-      else {
-        p.rx += (p.x - p.rx) * Math.min(1, rawDt * 18);
-        p.ry += (p.y - p.ry) * Math.min(1, rawDt * 18);
-        p.rz += (p.z - p.rz) * Math.min(1, rawDt * 18);
-        p.ryaw = p.yaw;
+      if (host && p.inv && p.inv.s) p.held = heldCode(p);
+      if (p === me) {
+        p.rx = p.x; p.ry = p.y; p.rz = p.z;
+        p.ryaw = ctl.yaw; p.rpitch = ctl.pitch;
+        p.rvx = p.vx; p.rvz = p.vz; p.onGroundR = !!p.onGround;
+      } else {
+        p.rx += (p.x - p.rx) * interp;
+        p.ry += (p.y - p.ry) * interp;
+        p.rz += (p.z - p.rz) * interp;
+        p.ryaw += U.wrapAngle((p.yaw || 0) - p.ryaw) * interp;
+        p.rpitch = (p.rpitch || 0) + ((p.pitch || 0) - (p.rpitch || 0)) * interp;
+        p.rvx = p.vx || 0;
+        p.rvz = p.vz || 0;
+        p.onGroundR = p.onGround !== false && !(p.flags & FL.AIR);
       }
     }
+
+    drainHostEvents();
 
     if (online) {
       stT += rawDt;
       if (stT >= 1 / 20) { sendState(); stT = 0; }
       if (host) {
         snapT += rawDt;
-        if (snapT >= 1 / 20) { sendHostSnap(); snapT = 0; }
+        if (snapT >= 1 / 20) { broadcastNet(host.snapshot()); snapT = 0; }
       }
     }
 
     updateCamera(rawDt);
-    renderFrame(G, rawDt, false);
+
+    const focusP = ctl.spectating && ctl.specTarget ? ctl.specTarget : me;
+    const fx = focusP ? focusP.rx : 0;
+    const fy = focusP ? focusP.ry + 1 : 0;
+    const fz = focusP ? focusP.rz : 0;
+    const st = G.storm;
+    const inStorm = !!(st && st.st !== 'pre' && Math.hypot(fx - st.cx, fz - st.cz) > st.r);
+
+    Render.frame(rawDt, {
+      focus: { x: fx, y: fy, z: fz },
+      inStorm,
+      localId: me.id,
+      hideLocal: !!ctl.scoped,
+    });
     updateHud(rawDt);
     endInputFrame();
   }
