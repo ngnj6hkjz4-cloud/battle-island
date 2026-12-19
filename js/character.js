@@ -731,6 +731,7 @@ const Character = (() => {
   };
   function setHeld(a, code, mesh) {
     if (a.heldMesh && a.heldMesh.parent) a.heldMesh.parent.remove(a.heldMesh);
+    code = code || '';
     a.heldMesh = mesh; a.held = code; a.hold = null;
     if (!mesh) return;
     if (code.startsWith('w:')) {
@@ -789,6 +790,7 @@ const Character = (() => {
     const k = Math.min(1, dt * 11), kf = Math.min(1, dt * 22);
     const pitch = s.pitch || 0;
     const fl = s.flags || 0;
+    const code = s.code || '';
     // yaw rate (for glide banking)
     const dy = U.wrapAngle(s.yaw - a.lastYaw); a.lastYaw = s.yaw;
     a.roll += (U.clamp(-dy / Math.max(dt, 1e-3) * 0.12, -0.5, 0.5) - a.roll) * Math.min(1, dt * 4);
@@ -801,7 +803,7 @@ const Character = (() => {
       a.glider.rotation.z = a.roll * 0.6;
       a.glider.userData.canopy.position.y = 2.72 + Math.sin(t * 2.2) * 0.03;
     } else a.gliderT = 0;
-    const gunHeld = a.hold && s.code.startsWith('w:');
+    const gunHeld = a.hold && code.startsWith('w:');
     if (a.gunMount.children.length) a.gunMount.visible = s.state === 'ground';
     if (a.handMount.children.length) a.handMount.visible = s.state === 'ground';
 
@@ -905,7 +907,6 @@ const Character = (() => {
     // upper body
     const lean = sprint ? -0.2 : -0.06 * a.moveW;
     let tw = 0, spineP = pitch * 0.4, chestP = pitch * 0.1, headP = pitch * 0.5;
-    const code = s.code || '';
     const swing = s.swing === undefined ? 1 : s.swing;
     if (gunHeld) {
       const H = a.hold, mesh = a.heldMesh, ud = mesh.userData;
