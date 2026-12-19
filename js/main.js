@@ -25,6 +25,7 @@ const Main = (() => {
   let menuGame = null, menuAvatar = null, menuT = 0;
   let prev = { x: 0, y: 0, z: 0 };
   let camY = null, shake = 0;
+  let warnedHost = false, warnedSim = false, warnedRender = false, warnedHud = false, warnedInput = false;
   const pending = new Map();
 
   const ctl = {
@@ -36,6 +37,94 @@ const Main = (() => {
     spectating: false, specTarget: null, weak: null, stepT: 0, lastPlacedKey: '',
     viewPlayer() { return ctl.spectating && ctl.specTarget ? { x: ctl.specTarget.rx, z: ctl.specTarget.rz } : { x: me ? me.rx : 0, z: me ? me.rz : 0 }; },
   };
+
+  // ---------- safe engine adapters ----------
+  function stepHost(dt) {
+    if (!host) return;
+    if (typeof host.tick === 'function') host.tick(dt);
+    else if (typeof host.update === 'function') host.update(dt);
+    else if (typeof host.step === 'function') host.step(dt);
+    else if (!warnedHost) {
+      warnedHost = true;
+      const proto = Object.getPrototypeOf(host);
+      console.warn('Host tick method not found. Available methods:', proto ? Object.getOwnPropertyNames(proto) : Object.keys(host));
+    }
+  }
+  function sendHostSnap() {
+    if (!host) return;
+    if (typeof host.broadcastSnap === 'function') host.broadcastSnap();
+    else if (typeof host.sendSnap === 'function') host.sendSnap();
+    else if (typeof host.snapshot === 'function') host.snapshot();
+    else if (typeof host.snap === 'function') host.snap();
+  }
+  function stepSim(dt) {
+    if (!G) return;
+    if (typeof G.tick === 'function') G.tick(dt);
+    else if (typeof G.update === 'function') G.update(dt);
+    else if (typeof G.step === 'function') G.step(dt);
+    else if (!warnedSim) {
+      warnedSim = true;
+      const proto = Object.getPrototypeOf(G);
+      console.warn('Game update method not found. Available methods:', proto ? Object.getOwnPropertyNames(proto) : Object.keys(G));
+    }
+  }
+  function renderFrame(g, dt, isMenu) {
+    if (!g) return;
+    const c = isMenu ? null : ctl;
+    if (typeof Render.frame === 'function') {
+      Render.frame(g, dt, c);
+      return;
+    }
+    if (typeof Render.render === 'function') {
+      Render.render(g, dt, c);
+      return;
+    }
+    if (typeof Render.draw === 'function') {
+      Render.draw(g, dt, c);
+      return;
+    }
+    if (typeof Render.update === 'function') {
+      Render.update(g, dt, c);
+      if (Render.renderer && Render.scene && Render.camera) Render.renderer.render(Render.scene, Render.camera);
+      return;
+    }
+    if (Render.renderer && Render.scene && Render.camera) {
+      Render.renderer.render(Render.scene, Render.camera);
+      if (!warnedRender) {
+        warnedRender = true;
+        console.warn('Render.frame/render/draw not found; falling back to Render.renderer.render(). Keys:', Object.keys(Render));
+      }
+    } else if (!warnedRender) {
+      warnedRender = true;
+      console.warn('No render method found on Render. Keys:', Object.keys(Render));
+    }
+  }
+  function updateHud(dt) {
+    if (typeof Hud.update === 'function') Hud.update(G, me, ctl, dt);
+    else if (typeof Hud.tick === 'function') Hud.tick(G, me, ctl, dt);
+    else if (!warnedHud) {
+      warnedHud = true;
+      console.warn('Hud.update/tick not found. Keys:', Object.keys(Hud));
+    }
+  }
+  function endInputFrame() {
+    if (typeof Input.endFrame === 'function') Input.endFrame();
+    else if (typeof Input.flush === 'function') Input.flush();
+    else if (typeof Input.clearHits === 'function') Input.clearHits();
+    else if (typeof Input.clearFrame === 'function') Input.clearFrame();
+    else if (typeof Input.tick === 'function') Input.tick();
+    else if (!warnedInput) {
+      warnedInput = true;
+      console.warn('Input end-of-frame method not found. Keys:', Object.keys(Input));
+    }
+  }
+  function syncLocalState() {
+    if (!me) return;
+    me.yaw = ctl.yaw;
+    me.pitch = ctl.pitch;
+    me.flags = flags();
+    if (typeof heldCode === 'function') me.held = heldCode(me);
+  }
 
   // ---------- boot ----------
   function boot() {
@@ -55,6 +144,7 @@ const Main = (() => {
     });
     loadMenuWorld();
     Menus.init();
+    last = performance.now();
     requestAnimationFrame(loop);
     if (location.search.includes('dev')) setupDev();
   }
@@ -67,7 +157,7 @@ const Main = (() => {
   }
   function menuSpot() {
     const W = menuGame.W, T = menuGame.T;
-    const poi = W.pois[0];
+    const poi = (W.pois && W.pois[0]) || { x: 0, z: 0, r: 20 };
     let best = null;
     for (let i = 0; i < 48; i++) {
       const a = i / 48 * Math.PI * 2;
@@ -83,7 +173,7 @@ const Main = (() => {
     return best || { x: poi.x, z: poi.z, y: T.h(poi.x, poi.z), a: 0 };
   }
   function placeMenuAvatar() {
-    if (menuAvatar) Render.scene.remove(menuAvatar.root);
+    if (menuAvatar && Render.scene) Render.scene.remove(menuAvatar.root);
     menuAvatar = Character.create(SETTINGS.skin);
     const sp = menuSpot();
     menuAvatar.spot = sp;
@@ -130,12 +220,15 @@ const Main = (() => {
     Render.load(G);
     Hud.start(G, me);
     Object.assign(ctl, { mode: 'combat', piece: 'wall', mat: 0, rot: 0, edit: null, spectating: false, specTarget: null, reloadT: 0, useT: 0, ads: false, scoped: false, mapOpen: false, weak: null, bloom: 0, lastPlacedKey: '' });
-    ctl.yaw = me.yaw; ctl.pitch = G.mode === 'br' ? -0.3 : 0;
+    ctl.yaw = Number.isFinite(me.yaw) ? me.yaw : 0;
+    ctl.pitch = G.mode === 'br' ? -0.3 : 0;
     me.slot = G.mode === 'duel' ? 1 : 0;
     prev = { x: me.x, y: me.y, z: me.z };
     camY = null;
     pending.clear();
     seq = 0;
+    acc = 0;
+    last = performance.now();
     state = 'game';
     paused = false;
     Input.setEnabled(true);
@@ -361,6 +454,8 @@ const Main = (() => {
     Input.setEnabled(false);
     Hud.stop();
     Menus.hideBanner();
+    if (menuAvatar && Render.scene) Render.scene.remove(menuAvatar.root);
+    menuAvatar = null;
     G = null; host = null; me = null;
     state = 'menu';
     paused = false;
@@ -936,7 +1031,7 @@ const Main = (() => {
   function updateCamera(dt) {
     const cam = Render.camera;
     const focus = ctl.spectating && ctl.specTarget ? ctl.specTarget : me;
-    if (!focus) return;
+    if (!focus || !cam) return;
 
     const targetFov = ctl.scoped ? 22 : ctl.ads ? 50 : 75;
     cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 14);
@@ -946,8 +1041,8 @@ const Main = (() => {
     const sx = (Math.random() - 0.5) * shake * 0.25;
     const sy = (Math.random() - 0.5) * shake * 0.25;
 
-    if (focus.state === 'bus' && G.busPos) {
-      const bp = G.busPos(G.time);
+    if (focus.state === 'bus') {
+      const bp = typeof G.busPos === 'function' ? G.busPos(G.time) : (G.bus && typeof G.bus.x === 'number' ? G.bus : null);
       if (bp) {
         cam.position.set(bp.x - U.fwdX(ctl.yaw) * 18, bp.y + 8 - Math.sin(ctl.pitch) * 10, bp.z - U.fwdZ(ctl.yaw) * 18);
         cam.lookAt(bp.x, bp.y, bp.z);
@@ -955,7 +1050,7 @@ const Main = (() => {
       }
     }
 
-    if (camY === null) camY = focus.ry + PH.EYE;
+    if (camY === null || !Number.isFinite(camY)) camY = focus.ry + PH.EYE;
     camY += (focus.ry + PH.EYE - camY) * Math.min(1, dt * 18);
 
     const dist = ctl.scoped ? 0.2 : ctl.ads ? 2.4 : 4.6;
@@ -973,7 +1068,10 @@ const Main = (() => {
     let cd = dist;
     if (!ctl.scoped) {
       const h = Phys.ray(G, { x: ox, y: oy, z: oz }, { x: -fx, y: -fy, z: -fz }, dist, { players: [], ignore: focus });
-      if (h) cd = Math.max(0.5, h.t - 0.35);
+      if (h) {
+        const ht = typeof h.t === 'number' ? h.t : (h.p ? Math.hypot(h.p.x - ox, h.p.y - oy, h.p.z - oz) : dist);
+        cd = U.clamp(ht - 0.35, 0.5, dist);
+      }
     }
 
     cam.position.set(ox - fx * cd + sx, oy - fy * cd + sy, oz - fz * cd);
@@ -986,8 +1084,11 @@ const Main = (() => {
     const sp = menuAvatar.spot || { x: 0, y: 0, z: 0, a: 0 };
     const cam = Render.camera;
     const a = sp.a + Math.sin(menuT * 0.15) * 0.25;
-    cam.position.set(sp.x + Math.cos(a) * 4.2, sp.y + 1.9, sp.z + Math.sin(a) * 4.2);
-    cam.lookAt(sp.x, sp.y + 1.2, sp.z);
+    if (cam) {
+      if (cam.fov !== 75) { cam.fov = 75; cam.updateProjectionMatrix(); }
+      cam.position.set(sp.x + Math.cos(a) * 4.2, sp.y + 1.9, sp.z + Math.sin(a) * 4.2);
+      cam.lookAt(sp.x, sp.y + 1.2, sp.z);
+    }
     if (Character.animate) {
       Character.animate(menuAvatar, {
         state: 'ground',
@@ -1022,7 +1123,7 @@ const Main = (() => {
 
     if (state === 'menu') {
       animateMenuAvatar(rawDt);
-      if (typeof Render.render === 'function') Render.render(menuGame, rawDt);
+      renderFrame(menuGame, rawDt, true);
       return;
     }
 
@@ -1031,8 +1132,9 @@ const Main = (() => {
     while (acc >= STEP) {
       if (!paused) controller(STEP);
       physicsStep(STEP);
-      if (host) host.step(STEP);
-      G.update(STEP);
+      syncLocalState();
+      stepHost(STEP);
+      stepSim(STEP);
       acc -= STEP;
     }
 
@@ -1051,19 +1153,20 @@ const Main = (() => {
       if (stT >= 1 / 20) { sendState(); stT = 0; }
       if (host) {
         snapT += rawDt;
-        if (snapT >= 1 / 20 && host.broadcastSnap) { host.broadcastSnap(); snapT = 0; }
+        if (snapT >= 1 / 20) { sendHostSnap(); snapT = 0; }
       }
     }
 
     updateCamera(rawDt);
-    if (typeof Render.render === 'function') Render.render(G, rawDt);
-    Hud.update(G, me, ctl, rawDt);
-    if (Input.endFrame) Input.endFrame();
+    renderFrame(G, rawDt, false);
+    updateHud(rawDt);
+    endInputFrame();
   }
 
   function setupDev() { window.DEV = { G: () => G, me: () => me, ctl, Main }; }
 
-  window.addEventListener('DOMContentLoaded', boot);
+  if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
+  else setTimeout(boot, 0);
 
   return {
     boot, startOffline, startOnline, resume, leave,
