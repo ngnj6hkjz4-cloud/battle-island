@@ -88,6 +88,7 @@ const Main = (() => {
     const sp = menuSpot();
     menuAvatar.spot = sp;
     menuAvatar.root.position.set(sp.x, sp.y, sp.z);
+    menuAvatar.root.rotation.y = Math.atan2(-Math.cos(sp.a), -Math.sin(sp.a));
     Character.setHeld(menuAvatar, 'w:ar:4', Models.gun('ar', 4));
     Render.scene.add(menuAvatar.root);
     for (let i = 0; i < 40; i++) animateMenuAvatar(1 / 30);
@@ -989,19 +990,21 @@ const Main = (() => {
     cam.lookAt(sp.x, sp.y + 1.2, sp.z);
     if (Character.animate) {
       Character.animate(menuAvatar, {
-        dt,
-        speed: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        yaw: a + Math.PI,
-        pitch: 0,
-        onGround: true,
         state: 'ground',
-        held: 'w:ar:4',
+        code: 'w:ar:4',
         flags: 0,
-        t: menuT,
-      });
+        pitch: 0,
+        yaw: 0,
+        vx: 0,
+        vz: 0,
+        onGround: true,
+        swim: false,
+        swing: 1,
+        fire: 0,
+        time: menuT,
+        dive: 0,
+        menu: true,
+      }, dt);
     }
   }
 
